@@ -17,6 +17,14 @@ build if the version in `package.json` has no entry. See
 Versions are the `package.json` version; each is tagged `v<version>` on its merge
 commit on `main`.
 
+## 0.17.2 — 2026-12-08
+
+The Instance editor's header reads properly on a laptop.
+
+### Fixed
+
+- **The instance's name is no longer squeezed into a narrow column.** On a laptop-sized window the editor's header put the name, its badges and all of its buttons on one line, so a name like "Kiwi Cover Mutual — design" was broken over five lines and the buttons wrapped inside themselves. The name and its badges now keep their line, and the buttons (Switch instance, User Guide, Settings, AI interview, Bring in review comments) move together to a line of their own when they don't fit beside it. The User Guide's screenshots of the editor show the new header.
+
 ## 0.17.1 — 2026-12-08
 
 The User Guide no longer describes settings Gantry doesn't have, and its screenshots show the app as it is now.

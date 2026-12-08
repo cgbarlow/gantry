@@ -5937,6 +5937,7 @@ function AppHeader({ instance, onOpenInterview }) {
           ? html`<span class="instance-slug" title="Instance slug">${instance.slug}</span>`
           : null}
         <span class="instance-ref" title="Numeric reference (WI200) — the canonical short URL for this instance">${instance.ref}</span>
+        <div class="header-actions">
         <${InstanceSwitcher}
           slug=${instance.slug}
           instance=${instance}
@@ -5971,6 +5972,7 @@ function AppHeader({ instance, onOpenInterview }) {
         >
           Bring in review comments
         </button>
+        </div>
         ${reviewOpen ? html`<${ReviewImportDialog} instance=${instance} onClose=${() => setReviewOpen(false)} />` : null}
       </div>
       <p id="stage-line">${instance.stage.title} (gate: ${instance.stage.gate})</p>

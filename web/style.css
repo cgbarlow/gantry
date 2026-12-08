@@ -122,6 +122,11 @@ header {
   margin: 0;
   flex: 1;
 }
+/* The Instance editor's header: the name keeps its line, and the buttons, kept together, move to a line of their own when they don't fit beside it rather than squeezing the name into a narrow column. */
+.app-header .brand { flex-wrap: wrap; row-gap: 10px; }
+.app-header .brand h1 { flex: 0 1 auto; min-width: 0; }
+.app-header .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: 100%; margin-left: auto; }
+.app-header .brand .btn { margin: 0; white-space: nowrap; }
 .theme-toggle { margin: 0; text-transform: capitalize; }
 /* WI200/docs/adr/0024's numeric reference — shown next to the instance name so it's discoverable on screen, not just in the URL bar. */
 .instance-ref {
@@ -1530,8 +1535,6 @@ input.text-field.has-error { border-color: var(--stamp-error-bg); }
 }
 
 @media (max-width: 760px) {
-  .app-header .brand { flex-wrap: wrap; }
-  .app-header .brand h1 { min-width: 0; }
   .guide-page { display: block; }
   .guide-navigation { position: static; margin-bottom: 32px; }
   .guide-navigation ol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-left: none; border-top: var(--hairline) solid var(--line); padding-top: 8px; }
