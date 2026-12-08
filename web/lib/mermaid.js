@@ -46,10 +46,13 @@ async function loadMermaid({ importBundle = () => import(MERMAID_BUNDLE_URL) } =
         // HTML, which (a) taints a canvas when drawn into it, so `canvas.toBlob` throws and the
         // docx PNG can never be produced, and (b) is exactly the SVG subset DOMPurify strips.
         // Plain SVG `<text>` labels avoid both, at the cost of no HTML markup inside labels.
+        // `layout: 'dagre'` and `look: 'classic'`: Mermaid 12 made ELK and its new look the defaults, which re-lay out and restyle every existing diagram; these keep a document's diagrams as they were.
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: 'strict',
           theme: 'neutral',
+          layout: 'dagre',
+          look: 'classic',
           htmlLabels: false,
           flowchart: { htmlLabels: false },
           sequence: { htmlLabels: false },
