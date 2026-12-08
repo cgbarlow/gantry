@@ -64,8 +64,9 @@ COPY scripts/           scripts/
 #
 # Azure Blob tests (#267, docs/adr/0070) run against Azurite, the Blob emulator. It is an npm
 # devDependency that the test files start themselves (tests/helpers/azurite.js), so there is no service
-# container to wire up here. `npm ci` in the deps stage installs it, and `@azure/storage-blob` is held
-# at 12.32.x in package.json because Azurite rejects the newer service API versions.
+# container to wire up here. `npm ci` in the deps stage installs it. `@azure/storage-blob` is pinned to an
+# exact version in package.json, because Azurite rejects a service API version newer than it knows: move it
+# only with an Azurite that accepts it (12.34.0 with Azurite 3.38.0), and the Blob tests say if it doesn't.
 FROM source AS test
 
 ENV CI=true

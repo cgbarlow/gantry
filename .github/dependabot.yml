@@ -1,0 +1,38 @@
+# Dependabot keeps Gantry's dependencies up to date: the app's and the MCP server's npm packages, the Node base image the ContainerFiles build on, and the GitHub Actions that publish the website.
+# Minor and patch updates come grouped, one pull request a week per place; a major version comes on its own, since it can change behaviour and needs reading first. Security updates come as soon as they are published, whatever the schedule.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    groups:
+      app-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /mcp-server
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      mcp-server-minor-and-patch:
+        update-types: [minor, patch]
+
+  # The app's ContainerFile and ContainerFile.demo, both on node:24-slim.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      github-actions:
+        patterns: ['*']
