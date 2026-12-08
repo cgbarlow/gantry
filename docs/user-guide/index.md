@@ -871,6 +871,7 @@ While the AI is busy, one **status line** at the bottom of the conversation says
 - *Drafting Scope notes · Problem statement…*: the AI is writing a draft, naming the Field or Fields as soon as it says which.
 - *Reading Tech LT deck, pages 3-5…*, *Reading Billing API src/orders/limits.ts…*, *Searching Billing API for "retry"…*: the AI is reading a Source document or a code repository.
 - *Trying again without the temperature setting…*: the model refused a temperature (or top_p, top_k) setting, and Gantry is sending the same request again without it (see **AI Providers**).
+- *Trying again without the reasoning effort setting…*: the model refused Gantry's tools together with a reasoning effort, and Gantry is sending the same request again with reasoning effort `none` (see **AI Providers**).
 - *Compacting the conversation…* and *Preparing Billing API… 12.4 MB* (see **Token usage and caching** and **Code repositories as Source documents**).
 - *Reply cut off at the output limit. Asking for a shorter one…*: the AI's last reply was too long for the AI Provider's output limit (see below).
 
@@ -1237,6 +1238,8 @@ The table lists each AI Provider's **Name**, **Type**, **Model**, **Question car
 Changing an AI Provider's **Type**, **Address** or **Model** marks it **Untested**. Changing only its name, key or settings such as temperature leaves the last result alone.
 
 **A model that refuses a temperature setting.** Some newer models (Claude Sonnet 5.5, for example) refuse a temperature, top_p or top_k other than their own. Gantry then sends the same request again without the setting (the interview's status line says *Trying again without the temperature setting…*) and remembers, in this browser, that this model at this address refuses it, so every later call leaves it out from the start, after a reload too. Your saved settings are not changed, and no key is kept with it. Another browser finds out the same way, once.
+
+**A model that refuses tools together with a reasoning effort.** Some models (on Azure AI Foundry, gpt-6.1-sol on Chat Completions, for example) refuse a request that carries both Gantry's tools and a **Reasoning effort**. Gantry then sends it again with reasoning effort set to `none` and the same tools (the status line says *Trying again without the reasoning effort setting…*), and remembers this model at this address in this browser, so later calls that carry tools send `none` from the start. Question cards, drafting and the other tools keep working natively, and **Test connection** reports native question cards and says reasoning effort is switched off for tool calls. Calls without tools keep the reasoning effort you chose, and your saved settings are not changed.
 
 #### Test connection
 

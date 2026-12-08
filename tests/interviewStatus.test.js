@@ -176,6 +176,20 @@ test('a model that refuses the temperature setting: the line says the call is go
   assert.equal(providers.getAiProvider(provider.id).temperature, 0.3, "the architect's setting stays")
 })
 
+test('#378: a model that refuses tools with a reasoning effort: the line says the call is going again without it', async () => {
+  map.delete('gantry:ai-refuses-reasoning-with-tools')
+  const provider = providers.addAiProvider({ name: 'AzFoundry', type: 'openai', address: 'https://example.openai.azure.com/openai/v1', key: 'k', model: 'gpt-6.1-sol', advanced: { reasoningEffort: 'high' } })
+  providers.setAiProviderTest(provider.id, { status: 'passed', testedAt: 'now', questionCards: 'native', readsImages: false, steps: [], message: 'ok' }, null)
+  const openAiText = (text) => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: text }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  const refused = () => new Response(JSON.stringify({ error: { message: "Function tools with reasoning_effort are not supported for gpt-6.1-sol in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'." } }), { status: 400, headers: { 'content-type': 'application/json' } })
+  const ai = fakeAi((req) => (req.body.tools && req.body.reasoning_effort !== 'none' ? refused() : openAiText('Hello.')))
+  const { session, shown } = sessionWith(ai, { provider })
+  await session.start()
+  assert.deepEqual(shown(), ['Waiting for the AI…', 'Trying again without the reasoning effort setting…', 'Writing…'])
+  assert.equal(ai.calls[1].body.reasoning_effort, 'none')
+  map.delete('gantry:ai-refuses-reasoning-with-tools')
+})
+
 test('reading a Source document names it while the AI asks for it, until the next request goes', async () => {
   const ai = fakeAi((_req, n) => (n === 0 ? anthropicReply({ tools: [{ id: 'r1', name: 'read_source_document', input: { id: 'tech-lt', range: 'pages 3-5' } }] }) : anthropicReply({ text: 'Read it.' })))
   const { session, shown } = sessionWith(ai)

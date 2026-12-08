@@ -17,6 +17,28 @@ build if the version in `package.json` has no entry. See
 Versions are the `package.json` version; each is tagged `v<version>` on its merge
 commit on `main`.
 
+## 0.16.7 — 2026-12-08
+
+A model that refuses Gantry's tools together with a reasoning effort, such as gpt-6.1-sol on Azure AI Foundry, keeps native question cards
+instead of falling back to text, and an interview on one no longer fails every turn.
+
+### Fixed
+
+- **A reasoning effort no longer costs question cards on models that refuse it alongside tools** (#378, from #376).
+  - **What went wrong.** With **Reasoning effort** set under an AI Provider's Advanced settings, some models refuse a
+    request that carries tools as well, with a message such as *Function tools with reasoning_effort are not supported
+    for gpt-6.1-sol in /v1/chat/completions*. **Test connection** read that as "this model can't use tools" and chose the
+    text fallback, which is less reliable for every tool, not only question cards. Worse, an AI Provider tested before
+    the reasoning effort was set failed every interview turn with that error.
+  - **What it does now.** Gantry sends such a request again with reasoning effort `none` and the same tools, and
+    remembers, in this browser, that this model at this address refuses the two together, so later calls that carry
+    tools send `none` from the start, after a reload too. The interview's status line says *Trying again without the
+    reasoning effort setting…* while it does. Test connection reports native question cards and says reasoning effort
+    is switched off for tool calls with this model.
+  - **What stays the same.** Calls without tools keep the reasoning effort you chose, your saved settings are not
+    changed, no key is kept with the memory, and any other refusal is reported as before.
+  - **If you hit this before.** Press **Test** again on the AI Provider to move it from text fallback to native.
+
 ## 0.16.6 — 2026-11-12
 
 The New Workspace wizard stops offering an Instance form it can't fulfil on a GitLab or Atlassian workspace, and the
