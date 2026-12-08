@@ -229,7 +229,7 @@ test('User Guide: landing and instance headers place the link before Settings', 
 
       await page.goto(`${base}/instance/examples`)
       await page.waitForSelector('.instance-switcher')
-      assert.deepEqual(await page.locator('header > .brand > a, header > .brand > h1, header > .brand > .instance-switcher, header > .brand > .settings-menu').allTextContents(), [
+      assert.deepEqual(await page.locator('header > .brand > a, header > .brand > h1, header .header-actions > .instance-switcher, header .header-actions > a, header .header-actions > .settings-menu').allTextContents(), [
         '← Workspaces',
         // #145: the fixture's own instance.yaml carries `name: Kiwi Cover Mutual` — the header
         // now shows that display name, not the slug ("examples").
