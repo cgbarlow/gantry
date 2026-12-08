@@ -34,7 +34,7 @@
     "mermaid": "^12.4.1",
     "officeparser": "8.5.0",
     "pandoc-wasm": "1.1.0",
-    "preact": "^10.29.8",
+    "preact": "^11.3.0",
     "preact-iso": "^2.12.2",
     "yaml": "^2.9.0"
   },
