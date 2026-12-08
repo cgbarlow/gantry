@@ -21,7 +21,7 @@ import {
   ollamaShowRequest,
   setAiProviderTest,
 } from './aiProviders.js'
-import { buildChatRequest, createParser, createSseReader, eventsFromCompleteResponse } from './aiAdapters.js'
+import { buildChatRequest, createParser, createSseReader, eventsFromCompleteResponse, wireFormat } from './aiAdapters.js'
 import { ASK_TOOL, ASK_TOOL_NAME, TEXT_FALLBACK_INSTRUCTIONS, interpretTurn, startsQuestionBlock, stripQuestionBlock, validateCards } from './aiCards.js'
 
 // ---------- streaming one call ----------
@@ -35,10 +35,7 @@ import { ASK_TOOL, ASK_TOOL_NAME, TEXT_FALLBACK_INSTRUCTIONS, interpretTurn, sta
 // leaves the memory of this page only. The caller hears `{ type: 'sampling-retry', without }` through `options.onEvent` as the
 // call goes again, so the Interview page can say so.
 export const SAMPLING_REFUSALS_KEY = 'gantry:ai-refuses-sampling'
-// #378: some models refuse function tools together with a reasoning effort (Azure AI Foundry's gpt-6.1-sol on Chat Completions: "Function
-// tools with reasoning_effort are not supported … set reasoning_effort to 'none'"). Such a request goes again with reasoning effort 'none'
-// and the same tools, once, and the model is remembered the same way, so later calls that carry tools send 'none' from the start. Calls
-// with no tools keep the architect's effort. The caller hears `{ type: 'reasoning-retry', without: 'reasoning effort' }`.
+// #378: some models refuse function tools together with a reasoning effort (Azure AI Foundry's gpt-6.1-sol on Chat Completions: "Function tools with reasoning_effort are not supported … set reasoning_effort to 'none'"). Such a request goes again with reasoning effort 'none' and the same tools, once, and the model is remembered the same way, so later calls that carry tools send 'none' from the start. Calls with no tools keep the architect's effort. The caller hears `{ type: 'reasoning-retry', without: 'reasoning effort' }`.
 export const REASONING_REFUSALS_KEY = 'gantry:ai-refuses-reasoning-with-tools'
 const SAMPLING_REFUSAL = /temperature|top_p|top_k|sampling/i
 const REASONING_REFUSAL = /reasoning[_ ]?effort/i
@@ -46,8 +43,9 @@ const modelKey = (provider) => [provider.type, provider.address, provider.model]
 const setValue = (v) => v !== null && v !== undefined
 const hasSampling = (provider) => [provider.temperature, provider.advanced?.topP, provider.advanced?.topK].some(setValue)
 const withoutSampling = (provider) => ({ ...provider, temperature: null, advanced: { ...provider.advanced, topP: null, topK: null } })
-const effort = (provider) => provider.advanced?.reasoningEffort
-const hasReasoningWithTools = (provider, params) => Boolean(params.tools?.length && effort(provider) && effort(provider) !== 'none')
+const hasReasoning = (provider) => Boolean(provider.advanced?.reasoningEffort && provider.advanced.reasoningEffort !== 'none')
+// Only the OpenAI-style types send a reasoning effort (OpenRouter as `reasoning: { effort }`), so only they can be refused it; an Anthropic 400 that happens to name it is not this refusal.
+const hasReasoningWithTools = (provider, params) => Boolean(params.tools?.length && wireFormat(provider.type) === 'openai' && hasReasoning(provider))
 const withoutReasoning = (provider) => ({ ...provider, advanced: { ...provider.advanced, reasoningEffort: 'none' } })
 /** The settings left out, as the architect's settings name them: "temperature", "temperature and top_p". */
 function samplingNames(provider) {
@@ -55,14 +53,10 @@ function samplingNames(provider) {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? 'sampling'
 }
 
-/**
- * The settings a model may refuse, each retried without once and then remembered per model: `applies` says whether this request
- * carries the setting, `refused` whether a 400's message is that refusal, `strip` the AI Provider without it, `event` what the caller hears.
- */
-const REFUSABLE = [
-  { key: SAMPLING_REFUSALS_KEY, memory: new Set(), applies: (provider) => hasSampling(provider), refused: (message) => SAMPLING_REFUSAL.test(message), strip: withoutSampling, event: (provider) => ({ type: 'sampling-retry', without: samplingNames(provider) }) },
-  { key: REASONING_REFUSALS_KEY, memory: new Set(), applies: hasReasoningWithTools, refused: (message) => REASONING_REFUSAL.test(message) && /tool/i.test(message), strip: withoutReasoning, event: () => ({ type: 'reasoning-retry', without: 'reasoning effort' }) },
-]
+/** A setting a model may refuse, retried without once and then remembered per model: `applies` says whether this request carries the setting, `refused` whether a 400's message is that refusal, `strip` the AI Provider without it, `event` what the caller hears. */
+const SAMPLING = { key: SAMPLING_REFUSALS_KEY, memory: new Set(), applies: hasSampling, refused: (message) => SAMPLING_REFUSAL.test(message), strip: withoutSampling, event: (provider) => ({ type: 'sampling-retry', without: samplingNames(provider) }) }
+const REASONING_WITH_TOOLS = { key: REASONING_REFUSALS_KEY, memory: new Set(), applies: hasReasoningWithTools, refused: (message) => REASONING_REFUSAL.test(message) && /tool/i.test(message), strip: withoutReasoning, event: () => ({ type: 'reasoning-retry', without: 'reasoning effort' }) }
+const REFUSABLE = [SAMPLING, REASONING_WITH_TOOLS]
 
 function storedRefusals(key) {
   try {
@@ -92,23 +86,28 @@ function remember(refusal, provider) {
 
 /** #378: true when this model is known to refuse tools with a reasoning effort, so its tool calls are sent with reasoning effort 'none'. */
 export function reasoningOffForTools(provider) {
-  return Boolean(effort(provider) && effort(provider) !== 'none' && remembered(REFUSABLE[1], provider))
+  return hasReasoning(provider) && remembered(REASONING_WITH_TOOLS, provider)
 }
 
 async function callWithoutRefusedSettings(provider, params, options) {
   // What this model is already known to refuse is left out from the start, and not tried again.
   const settled = new Set(REFUSABLE.filter((r) => r.applies(provider, params) && remembered(r, provider)))
+  const learned = []
   let current = [...settled].reduce((p, r) => r.strip(p), provider)
   for (;;) {
     const res = await callAiProvider(current, buildChatRequest(current, params), options)
-    if (res.ok) return res
+    if (res.ok) {
+      // A refusal is remembered only once the request without that setting has been answered, so a model that refuses the fix as well is not marked for good.
+      for (const refusal of learned) remember(refusal, provider)
+      return res
+    }
     const failure = await failureFromResponse(res, provider)
     // #329: a request too long for the model is a 400 too, and no setting will fix it: the interview compacts and sends it again.
     if (isTooLong(failure) || failure.status !== 400) throw failure
     const refusal = REFUSABLE.find((r) => !settled.has(r) && r.applies(current, params) && r.refused(failure.message))
     if (!refusal) throw failure
     settled.add(refusal)
-    remember(refusal, provider)
+    learned.push(refusal)
     options.onEvent?.(refusal.event(current))
     current = refusal.strip(current)
   }

@@ -747,8 +747,7 @@ test('a text fallback after a refused tool check says what the AI Provider answe
   assert.match(result.steps.find((s) => s.id === 'cards').detail, /refused the tool-call check \(this model does not support tools\)/)
 })
 
-// #378: some models (Azure AI Foundry's gpt-6.1-sol, on Chat Completions) refuse function tools together with a reasoning effort, and
-// say to set it to 'none'. Gantry sends such a request again with reasoning effort 'none' and the same tools, and remembers the model.
+// #378: some models (Azure AI Foundry's gpt-6.1-sol, on Chat Completions) refuse function tools together with a reasoning effort, and say to set it to 'none'. Gantry sends such a request again with reasoning effort 'none' and the same tools, and remembers the model.
 const REASONING_WITH_TOOLS_REFUSAL = "Function tools with reasoning_effort are not supported for gpt-6.1-sol in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'."
 function noReasoningWithToolsAi() {
   return fakeAi((req) => {
@@ -809,4 +808,19 @@ test('#378: any other 400 from a model with a reasoning effort is not retried', 
   await assert.rejects(() => client.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: ai.fetchImpl }), (e) => e.status === 400)
   assert.equal(ai.calls.length, 1)
   assert.equal(map.get(client.REASONING_REFUSALS_KEY), undefined)
+})
+
+test('#378: a model that refuses reasoning effort none as well is not remembered, and an Anthropic 400 naming reasoning effort is not retried', async () => {
+  map.delete(client.REASONING_REFUSALS_KEY)
+  const page = await import(`../web/lib/aiClient.js?reasoning-both=${Date.now()}`)
+  const p = foundry({ name: 'Refuses none too' })
+  const always = fakeAi(() => jsonRes(400, { error: { message: REASONING_WITH_TOOLS_REFUSAL } }))
+  await assert.rejects(() => page.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: always.fetchImpl }), (e) => e.status === 400)
+  assert.deepEqual(always.calls.map((c) => c.body.reasoning_effort), ['high', 'none'], 'tried once with none')
+  assert.equal(map.get(client.REASONING_REFUSALS_KEY), undefined, 'not remembered, since none was refused too')
+
+  const a = anthropic({ name: 'Anthropic', advanced: { reasoningEffort: 'high' } })
+  const refusing = fakeAi(() => jsonRes(400, { type: 'error', error: { type: 'invalid_request_error', message: 'reasoning_effort is not supported with tools' } }))
+  await assert.rejects(() => page.runTurn(providers.getAiProvider(a.id), { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: refusing.fetchImpl }))
+  assert.equal(refusing.calls.length, 1)
 })
