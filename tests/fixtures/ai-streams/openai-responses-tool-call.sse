@@ -1,0 +1,42 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_2","status":"in_progress","output":[]}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","status":"in_progress","content":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"One question first."}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"One question first.","annotations":[]}]}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":4,"output_index":1,"item":{"id":"fc_1","type":"function_call","status":"in_progress","arguments":"","call_id":"call_card","name":"ask_architect"}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":5,"item_id":"fc_1","output_index":1,"delta":"{\"questions\": [{\"header\": \"Problem\", \"question\": \"Which driver leads the problem statement?\", \"options\": [{\"label\": \"Cost\", \"description\": \"Reduce running cost\"}, {\"lab"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":6,"item_id":"fc_1","output_index":1,"delta":"el\": \"Speed\", \"description\": \"Faster claims\"}], \"recommended\": \"Cost\", \"why\": \"The business case leads with it.\", \"source\": {\"document\": \"src-1\", \"location\": \"p. 4\"}}]}"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":7,"item_id":"fc_1","output_index":1,"arguments":"{\"questions\": [{\"header\": \"Problem\", \"question\": \"Which driver leads the problem statement?\", \"options\": [{\"label\": \"Cost\", \"description\": \"Reduce running cost\"}, {\"label\": \"Speed\", \"description\": \"Faster claims\"}], \"recommended\": \"Cost\", \"why\": \"The business case leads with it.\", \"source\": {\"document\": \"src-1\", \"location\": \"p. 4\"}}]}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":8,"output_index":1,"item":{"id":"fc_1","type":"function_call","status":"completed","arguments":"{\"questions\": [{\"header\": \"Problem\", \"question\": \"Which driver leads the problem statement?\", \"options\": [{\"label\": \"Cost\", \"description\": \"Reduce running cost\"}, {\"label\": \"Speed\", \"description\": \"Faster claims\"}], \"recommended\": \"Cost\", \"why\": \"The business case leads with it.\", \"source\": {\"document\": \"src-1\", \"location\": \"p. 4\"}}]}","call_id":"call_card","name":"ask_architect"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":9,"output_index":2,"item":{"id":"fc_2","type":"function_call","status":"in_progress","arguments":"","call_id":"call_draft","name":"draft_field"}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":10,"item_id":"fc_2","output_index":2,"delta":"{\"field\": \"details.summary\", \"value\": \"Move to managed hosting.\"}"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":11,"item_id":"fc_2","output_index":2,"arguments":"{\"field\": \"details.summary\", \"value\": \"Move to managed hosting.\"}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":12,"output_index":2,"item":{"id":"fc_2","type":"function_call","status":"completed","arguments":"{\"field\": \"details.summary\", \"value\": \"Move to managed hosting.\"}","call_id":"call_draft","name":"draft_field"}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":13,"response":{"id":"resp_2","status":"completed","usage":{"input_tokens":900,"input_tokens_details":{"cached_tokens":800},"output_tokens":150,"output_tokens_details":{"reasoning_tokens":40}}}}
+

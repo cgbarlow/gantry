@@ -1,6 +1,4 @@
-// #278 (parent #238, docs/adr/0061): the two wire formats the AI client speaks, normalised to one internal
-// stream. Anthropic Messages is one; OpenAI Chat Completions is the other, and OpenRouter, Ollama, LM Studio
-// and custom endpoints all use it (the OpenAI type uses Chat Completions only, not the Responses API).
+// #278 (parent #238, docs/adr/0061): the wire formats the AI client speaks, normalised to one internal stream. Anthropic Messages is one; OpenAI Chat Completions is another, and OpenRouter, Ollama, LM Studio and custom endpoints all use it. #379 (docs/adr/0075): the OpenAI type talks to OpenAI's Responses API, the third, falling back to Chat Completions where an address doesn't offer it (the AI client decides which, see `requestFormat`).
 //
 // Everything here is pure: a request builder per format, an incremental Server-Sent-Events reader, and a
 // stream parser per format. The unit tests run them against recorded streams, split at awkward places.
@@ -38,9 +36,17 @@ function stripSuffix(address, ...suffixes) {
   return out
 }
 
-/** Which of the two wire formats a type speaks. */
+/** Which wire family a type speaks: 'anthropic', or 'openai' for Chat Completions and everything OpenAI-style. */
 export function wireFormat(type) {
   return type === 'anthropic' ? 'anthropic' : 'openai'
+}
+
+/**
+ * #379, #380 (docs/adr/0075): the format a request goes in: 'anthropic', 'responses' (OpenAI's Responses API) or 'chat-completions'. The OpenAI type uses the Responses API, tools and all, unless `chatCompletions` says this model's address doesn't offer it.
+ */
+export function requestFormat(provider, { chatCompletions = false } = {}) {
+  if (provider.type === 'anthropic') return 'anthropic'
+  return provider.type === 'openai' && !chatCompletions ? 'responses' : 'chat-completions'
 }
 
 function set(body, key, value) {
@@ -215,7 +221,9 @@ const cachesViaOpenRouter = (provider) => provider.type === 'openrouter' && /^an
  * previous call's moving point was when this call has added too many blocks for Anthropic to find it.
  * Returns `{ url, method, headers, body }`.
  */
-export function buildChatRequest(provider, { system = '', cachePrefix = '', messages = [], tools = [], maxTokens } = {}) {
+export function buildChatRequest(provider, params = {}, format = requestFormat(provider)) {
+  const { system = '', cachePrefix = '', messages = [], tools = [], maxTokens } = params
+  if (format === 'responses') return buildResponsesRequest(provider, { system, messages, tools, maxTokens })
   const key = provider.key?.trim()
   const adv = provider.advanced ?? {}
   const address = provider.address.trim()
@@ -289,6 +297,51 @@ export function buildChatRequest(provider, { system = '', cachePrefix = '', mess
   const base = provider.type === 'ollama' ? `${stripSuffix(address, '/v1', '/api')}/v1` : provider.type === 'lmstudio' ? `${stripSuffix(address, '/v1')}/v1` : trimSlash(address)
   return {
     url: `${base}/chat/completions`,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+    body,
+  }
+}
+
+// ---------- #379: OpenAI's Responses API ----------
+
+function responsesInput(messages) {
+  const input = []
+  for (const m of messages) {
+    if (m.role === 'user') {
+      const attachments = [
+        ...(m.images ?? []).map((i) => ({ type: 'input_image', image_url: `data:${i.mediaType};base64,${i.data}` })),
+        ...(m.documents ?? []).map((d) => ({ type: 'input_file', filename: d.filename, file_data: `data:${d.mediaType};base64,${d.data}` })),
+      ]
+      input.push({ role: 'user', content: attachments.length ? [{ type: 'input_text', text: m.text ?? '' }, ...attachments] : (m.text ?? '') })
+    } else if (m.role === 'assistant') {
+      if (m.text) input.push({ role: 'assistant', content: m.text })
+      for (const c of m.toolCalls ?? []) input.push({ type: 'function_call', call_id: c.id, name: c.name, arguments: JSON.stringify(c.input ?? {}) })
+    } else if (m.role === 'tool') {
+      input.push({ type: 'function_call_output', call_id: m.toolCallId, output: String(m.content ?? '') })
+    }
+  }
+  return input
+}
+
+function buildResponsesRequest(provider, { system, messages, tools, maxTokens }) {
+  const key = provider.key?.trim()
+  const adv = provider.advanced ?? {}
+  // `store: false`: the AI Provider keeps nothing between calls; each request carries the whole conversation, as on Chat Completions.
+  const body = { model: provider.model, input: responsesInput(messages), stream: true, store: false }
+  set(body, 'instructions', system)
+  set(body, 'max_output_tokens', maxTokens ?? provider.maxTokens)
+  if (tools.length) {
+    // `strict: false`: the Responses API holds a function's arguments to its schema strictly unless told not to, and Gantry's schemas have optional properties, as on Chat Completions.
+    body.tools = tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false }))
+    body.tool_choice = 'auto'
+  }
+  // OpenAI's reasoning models only accept their default temperature. Frequency and presence penalties and stop sequences are not part of the Responses API.
+  if (!adv.reasoningEffort) set(body, 'temperature', provider.temperature)
+  set(body, 'top_p', adv.topP)
+  if (adv.reasoningEffort) body.reasoning = { effort: adv.reasoningEffort }
+  return {
+    url: `${trimSlash(provider.address)}/responses`,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
     body,
@@ -511,19 +564,125 @@ export function createOpenAiParser(provider) {
   }
 }
 
-export function createParser(provider) {
-  return wireFormat(provider.type) === 'anthropic' ? createAnthropicParser(provider) : createOpenAiParser(provider)
+/** #379: the usage and stop reason of a Responses answer (`response`), as the other formats give them: a reply the output limit stopped is 'length' (#344). */
+function responsesEnding(response, called) {
+  const u = response?.usage ?? {}
+  const reason = response?.incomplete_details?.reason
+  return {
+    usage: { inputTokens: u.input_tokens ?? 0, outputTokens: u.output_tokens ?? 0, cacheReadTokens: u.input_tokens_details?.cached_tokens ?? 0, cacheWriteTokens: 0 },
+    stopReason: reason === 'max_output_tokens' ? 'length' : reason ?? (called ? 'tool_calls' : 'stop'),
+  }
+}
+
+/** #379: a Responses `function_call` item's call id and arguments as JSON text. */
+const responsesCall = (item, args = item.arguments) => ({ id: item.call_id || item.id, json: typeof args === 'string' ? args : JSON.stringify(args ?? {}) })
+
+/** #379: parser for the Responses API stream, with the same interface as `createAnthropicParser`. Text comes as `response.output_text.delta`, a function call as an output item whose arguments stream in, and the usage and how it ended with `response.completed` (or `.incomplete`). */
+export function createResponsesParser(provider) {
+  const calls = new Map() // output index -> { id, name, args }
+  let usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  let stopReason = null
+  let called = false
+  let finished = false
+  const ended = (response) => ({ usage, stopReason } = responsesEnding(response, called))
+  const fail = (error) => {
+    const status = Number(error?.status)
+    throw classifyFailure(Number.isInteger(status) ? status : 0, { error: { message: error?.message, code: error?.code, type: error?.type } }, provider)
+  }
+  return {
+    partials: () => [...calls.values()].map(({ id, name, args }) => ({ id, name, json: args })),
+    feed({ data }) {
+      if (!data || data === '[DONE]') return []
+      let obj
+      try {
+        obj = JSON.parse(data)
+      } catch {
+        return []
+      }
+      const out = []
+      switch (obj.type) {
+        case 'response.output_text.delta':
+        case 'response.refusal.delta':
+          // A refusal is the model's own words, shown as its reply rather than an empty one.
+          if (obj.delta) out.push({ type: 'text', text: obj.delta })
+          break
+        case 'response.output_item.added':
+          if (obj.item?.type === 'function_call') {
+            const call = { id: responsesCall(obj.item).id, name: obj.item.name, args: obj.item.arguments ?? '' }
+            calls.set(obj.output_index, call)
+            out.push({ type: 'tool-start', id: call.id, name: call.name })
+          }
+          break
+        case 'response.function_call_arguments.delta':
+          if (calls.has(obj.output_index)) calls.get(obj.output_index).args += obj.delta ?? ''
+          break
+        case 'response.function_call_arguments.done':
+          if (calls.has(obj.output_index) && typeof obj.arguments === 'string') calls.get(obj.output_index).args = obj.arguments
+          break
+        case 'response.output_item.done': {
+          const call = calls.get(obj.output_index)
+          if (call && obj.item?.type === 'function_call') {
+            calls.delete(obj.output_index)
+            called = true
+            out.push({ type: 'tool-call', id: call.id, name: call.name, ...parseToolInput(typeof obj.item.arguments === 'string' ? obj.item.arguments : call.args) })
+          }
+          break
+        }
+        case 'response.completed':
+        case 'response.incomplete':
+          ended(obj.response)
+          break
+        case 'response.failed':
+          fail(obj.response?.error)
+          break
+        case 'error':
+          fail(obj.error ?? obj)
+          break
+        default:
+          break
+      }
+      return out
+    },
+    finish() {
+      if (finished) return []
+      finished = true
+      // A call the stream stopped part-way is passed on with what arrived, so the AI client can say it was cut off (#344).
+      const open = [...calls.entries()].sort(([a], [b]) => a - b).map(([, c]) => ({ type: 'tool-call', id: c.id, name: c.name, ...parseToolInput(c.args) }))
+      calls.clear()
+      return [...open, { type: 'usage', ...usage }, { type: 'done', stopReason }]
+    },
+  }
+}
+
+export function createParser(provider, format = requestFormat(provider)) {
+  if (format === 'responses') return createResponsesParser(provider)
+  return format === 'anthropic' ? createAnthropicParser(provider) : createOpenAiParser(provider)
 }
 
 /**
  * Turns a complete (non-streamed) answer into the same internal events, for an endpoint that ignores
  * `stream: true` and replies with one JSON body.
  */
-export function eventsFromCompleteResponse(provider, body) {
+export function eventsFromCompleteResponse(provider, body, format = requestFormat(provider)) {
   const out = []
-  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  let usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
   let stopReason = null
-  if (wireFormat(provider.type) === 'anthropic') {
+  if (format === 'responses') {
+    let called = false
+    for (const item of body?.output ?? []) {
+      if (item.type === 'message') {
+        for (const part of item.content ?? []) {
+          const text = part.type === 'output_text' ? part.text : part.type === 'refusal' ? part.refusal : ''
+          if (text) out.push({ type: 'text', text })
+        }
+      } else if (item.type === 'function_call') {
+        called = true
+        const { id, json } = responsesCall(item)
+        out.push({ type: 'tool-start', id, name: item.name }, { type: 'tool-call', id, name: item.name, ...parseToolInput(json) })
+      }
+    }
+    ;({ usage, stopReason } = responsesEnding(body, called))
+  } else if (format === 'anthropic') {
     for (const block of body?.content ?? []) {
       if (block.type === 'text' && block.text) out.push({ type: 'text', text: block.text })
       if (block.type === 'tool_use') {

@@ -21,7 +21,7 @@ import {
   ollamaShowRequest,
   setAiProviderTest,
 } from './aiProviders.js'
-import { buildChatRequest, createParser, createSseReader, eventsFromCompleteResponse, wireFormat } from './aiAdapters.js'
+import { buildChatRequest, createParser, createSseReader, eventsFromCompleteResponse, requestFormat } from './aiAdapters.js'
 import { ASK_TOOL, ASK_TOOL_NAME, TEXT_FALLBACK_INSTRUCTIONS, interpretTurn, startsQuestionBlock, stripQuestionBlock, validateCards } from './aiCards.js'
 
 // ---------- streaming one call ----------
@@ -44,8 +44,8 @@ const setValue = (v) => v !== null && v !== undefined
 const hasSampling = (provider) => [provider.temperature, provider.advanced?.topP, provider.advanced?.topK].some(setValue)
 const withoutSampling = (provider) => ({ ...provider, temperature: null, advanced: { ...provider.advanced, topP: null, topK: null } })
 const hasReasoning = (provider) => Boolean(provider.advanced?.reasoningEffort && provider.advanced.reasoningEffort !== 'none')
-// Only the OpenAI-style types send a reasoning effort (OpenRouter as `reasoning: { effort }`), so only they can be refused it; an Anthropic 400 that happens to name it is not this refusal.
-const hasReasoningWithTools = (provider, params) => Boolean(params.tools?.length && wireFormat(provider.type) === 'openai' && hasReasoning(provider))
+// Only a Chat Completions request carries a reasoning effort that can be refused this way (OpenRouter sends it as `reasoning: { effort }`); an Anthropic 400 that happens to name it is not this refusal, and the Responses API takes tools and reasoning together (#380), so a model remembered as refusing it on Chat Completions keeps its reasoning there.
+const hasReasoningWithTools = (provider, params, format) => Boolean(params.tools?.length && format === 'chat-completions' && hasReasoning(provider))
 const withoutReasoning = (provider) => ({ ...provider, advanced: { ...provider.advanced, reasoningEffort: 'none' } })
 /** The settings left out, as the architect's settings name them: "temperature", "temperature and top_p". */
 function samplingNames(provider) {
@@ -57,6 +57,14 @@ function samplingNames(provider) {
 const SAMPLING = { key: SAMPLING_REFUSALS_KEY, memory: new Set(), applies: hasSampling, refused: (message) => SAMPLING_REFUSAL.test(message), strip: withoutSampling, event: (provider) => ({ type: 'sampling-retry', without: samplingNames(provider) }) }
 const REASONING_WITH_TOOLS = { key: REASONING_REFUSALS_KEY, memory: new Set(), applies: hasReasoningWithTools, refused: (message) => REASONING_REFUSAL.test(message) && /tool/i.test(message), strip: withoutReasoning, event: () => ({ type: 'reasoning-retry', without: 'reasoning effort' }) }
 const REFUSABLE = [SAMPLING, REASONING_WITH_TOOLS]
+
+// #379 (docs/adr/0075): the OpenAI type talks to the Responses API. An address that doesn't offer it (404, 405 or 501 on `/responses`) gets the same request on Chat Completions, and the model is remembered the same way, once Chat Completions has answered: a 404 there too is the model's, not the API's.
+export const CHAT_COMPLETIONS_ONLY_KEY = 'gantry:ai-no-responses-api'
+const NO_RESPONSES_API = { key: CHAT_COMPLETIONS_ONLY_KEY, memory: new Set() }
+const NO_RESPONSES_STATUS = [404, 405, 501]
+// Azure AI Foundry answers a model or deployment without the Responses API with a 400 that names the operation; any other 400 is about the request itself.
+const NO_RESPONSES_REFUSAL = /responses|operation ?not ?supported|unsupported operation/i
+const noResponsesApi = (failure) => NO_RESPONSES_STATUS.includes(failure.status) || (failure.status === 400 && NO_RESPONSES_REFUSAL.test(`${failure.message}`))
 
 function storedRefusals(key) {
   try {
@@ -84,32 +92,41 @@ function remember(refusal, provider) {
   }
 }
 
-/** #378: true when this model is known to refuse tools with a reasoning effort, so its tool calls are sent with reasoning effort 'none'. */
+/** The format this AI Provider's requests go in now, from what this browser remembers about its address (#379). */
+const formatFor = (provider) => requestFormat(provider, { chatCompletions: remembered(NO_RESPONSES_API, provider) })
+
+/** #378: true when this model's tool calls are sent with reasoning effort 'none', because it refuses tools with a reasoning effort on Chat Completions, which it is called on. */
 export function reasoningOffForTools(provider) {
-  return hasReasoning(provider) && remembered(REASONING_WITH_TOOLS, provider)
+  return hasReasoningWithTools(provider, { tools: [true] }, formatFor(provider)) && remembered(REASONING_WITH_TOOLS, provider)
 }
 
+/** One call, as `{ res, format }`: the answer, and the wire format it is in (see `requestFormat` in web/lib/aiAdapters.js). */
 async function callWithoutRefusedSettings(provider, params, options) {
-  // What this model is already known to refuse is left out from the start, and not tried again.
-  const settled = new Set(REFUSABLE.filter((r) => r.applies(provider, params) && remembered(r, provider)))
+  // What this model is already known to refuse is left out from the start, and not tried again; whether it applies can depend on the format, which can change once.
+  const settled = new Set(REFUSABLE.filter((r) => remembered(r, provider)))
   const learned = []
-  let current = [...settled].reduce((p, r) => r.strip(p), provider)
+  let format = formatFor(provider)
   for (;;) {
-    const res = await callAiProvider(current, buildChatRequest(current, params), options)
+    const current = REFUSABLE.filter((r) => settled.has(r) && r.applies(provider, params, format)).reduce((p, r) => r.strip(p), provider)
+    const res = await callAiProvider(current, buildChatRequest(current, params, format), options)
     if (res.ok) {
       // A refusal is remembered only once the request without that setting has been answered, so a model that refuses the fix as well is not marked for good.
       for (const refusal of learned) remember(refusal, provider)
-      return res
+      return { res, format }
     }
     const failure = await failureFromResponse(res, provider)
+    if (format === 'responses' && noResponsesApi(failure)) {
+      format = 'chat-completions'
+      learned.push(NO_RESPONSES_API)
+      continue
+    }
     // #329: a request too long for the model is a 400 too, and no setting will fix it: the interview compacts and sends it again.
     if (isTooLong(failure) || failure.status !== 400) throw failure
-    const refusal = REFUSABLE.find((r) => !settled.has(r) && r.applies(current, params) && r.refused(failure.message))
+    const refusal = REFUSABLE.find((r) => !settled.has(r) && r.applies(current, params, format) && r.refused(failure.message))
     if (!refusal) throw failure
     settled.add(refusal)
     learned.push(refusal)
     options.onEvent?.(refusal.event(current))
-    current = refusal.strip(current)
   }
 }
 
@@ -125,15 +142,15 @@ export const isTooLong = (err) => err instanceof AiProviderError && err.code ===
  * Throws an `AiProviderError` for a call that failed, whose `code` says what to do about it.
  */
 export async function* streamChat(provider, params, options = {}) {
-  const res = await callWithoutRefusedSettings(provider, params, options)
+  const { res, format } = await callWithoutRefusedSettings(provider, params, options)
   const type = res.headers?.get?.('content-type') ?? ''
   if (!res.body || (/json/i.test(type) && !/event-stream/i.test(type))) {
     // An endpoint that ignored `stream: true` and sent one JSON answer.
     const body = await res.json().catch(() => null)
-    yield* eventsFromCompleteResponse(provider, body)
+    yield* eventsFromCompleteResponse(provider, body, format)
     return
   }
-  const parser = createParser(provider)
+  const parser = createParser(provider, format)
   const sse = createSseReader()
   const decoder = new TextDecoder()
   const reader = res.body.getReader()

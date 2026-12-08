@@ -17,6 +17,29 @@ build if the version in `package.json` has no entry. See
 Versions are the `package.json` version; each is tagged `v<version>` on its merge
 commit on `main`.
 
+## 0.17.0 — 2026-12-08
+
+OpenAI AI Providers now talk to OpenAI's Responses API, so GPT-6 and later use Gantry's tools natively with the reasoning effort you set.
+
+### Changed
+
+- **An OpenAI AI Provider uses the Responses API** (#379, #380, from #376; docs/adr/0075).
+  - **What changes.** An AI Provider of type **OpenAI** sends its requests to `<address>/responses` instead of
+    `<address>/chat/completions`. Question cards, drafting, the decisions log and every other tool work as native tool
+    calls there, and the **Reasoning effort** is kept with them. GPT-6.1-sol on Azure AI Foundry, which on Chat
+    Completions refused tools together with a reasoning effort, now runs the interview natively with its reasoning.
+  - **Addresses without it.** If an OpenAI AI Provider's address doesn't offer the Responses API (an older
+    OpenAI-compatible gateway, say), Gantry sends the same request to Chat Completions and remembers, in this browser,
+    that this model at this address uses it. Nothing needs setting.
+  - **Settings no longer sent.** The Responses API has no frequency or presence penalty and no stop sequences, so an
+    OpenAI AI Provider no longer sends those Advanced settings. Temperature is still left out when a reasoning effort
+    is set.
+  - **What stays the same.** OpenRouter, Ollama, LM Studio and Custom AI Providers use Chat Completions, and Anthropic
+    uses its own API, as before. Keys stay in your browser, and Gantry asks the AI Provider to keep nothing between
+    calls (`store: false`): every request carries the conversation, as before.
+  - **If you use an OpenAI AI Provider.** Press **Test** on it once. One that fell back to text question cards because
+    of a reasoning effort moves to native.
+
 ## 0.16.7 — 2026-12-08
 
 A model that refuses Gantry's tools together with a reasoning effort, such as gpt-6.1-sol on Azure AI Foundry, keeps native question cards

@@ -9,9 +9,9 @@ import { normaliseAiProvider } from '../web/lib/aiProviders.js'
 // (one byte at a time, and 7 bytes at a time) to prove the reader doesn't depend on where a network read ends.
 const fixture = (name) => readFileSync(new URL(`./fixtures/ai-streams/${name}`, import.meta.url), 'utf8')
 
-function parse(providerType, stream, chunkSize = Infinity) {
+function parse(providerType, stream, chunkSize = Infinity, format) {
   const provider = normaliseAiProvider({ type: providerType, name: 'P' })
-  const parser = createParser(provider)
+  const parser = createParser(provider, format)
   const sse = createSseReader()
   const events = []
   const bytes = Buffer.from(stream, 'utf8')
@@ -65,7 +65,7 @@ for (const chunkSize of [Infinity, 7, 1]) {
   })
 
   test(`OpenAI Chat Completions: text and token usage from a recorded stream (${split})`, () => {
-    const events = parse('openai', fixture('openai-text.sse'), chunkSize)
+    const events = parse('openai', fixture('openai-text.sse'), chunkSize, 'chat-completions')
     assert.equal(text(events), 'Hello, architect.')
     assert.deepEqual(events.find((e) => e.type === 'usage'), { type: 'usage', inputTokens: 31, outputTokens: 6, cacheReadTokens: 8, cacheWriteTokens: 0 })
     assert.deepEqual(events.at(-1), { type: 'done', stopReason: 'stop' })
@@ -73,7 +73,7 @@ for (const chunkSize of [Infinity, 7, 1]) {
 
   test(`OpenAI Chat Completions: a tool call split across chunks arrives whole (${split})`, () => {
     for (const type of ['openai', 'openrouter', 'custom']) {
-      const events = parse(type, fixture('openai-tool-call.sse'), chunkSize)
+      const events = parse(type, fixture('openai-tool-call.sse'), chunkSize, 'chat-completions')
       const types = events.map((e) => e.type)
       assert.ok(types.indexOf('tool-start') < types.indexOf('tool-call'), type)
       assert.deepEqual(events.filter((e) => e.type === 'tool-call'), [{ type: 'tool-call', id: 'call_abc', name: 'ask_architect', input: CARD_INPUT }], type)
@@ -114,7 +114,7 @@ test('a stream cut off in the middle of a tool call drops it rather than half-us
 test('arguments that are not JSON come through as a call with no input and the reason', () => {
   const stream =
     'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"ask_architect","arguments":"{\\"questions\\": [oops"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n'
-  const call = parse('openai', stream).find((e) => e.type === 'tool-call')
+  const call = parse('openai', stream, Infinity, 'chat-completions').find((e) => e.type === 'tool-call')
   assert.equal(call.input, null)
   assert.match(call.invalid, /not valid JSON/)
 })
@@ -126,21 +126,21 @@ test('two tool calls in one OpenAI turn stay apart by index', () => {
   ]
     .map((o) => `data: ${JSON.stringify(o)}\n\n`)
     .join('')
-  const calls = parse('openai', stream).filter((e) => e.type === 'tool-call')
+  const calls = parse('openai', stream, Infinity, 'chat-completions').filter((e) => e.type === 'tool-call')
   assert.deepEqual(calls.map((c) => [c.id, c.name, c.input]), [['a', 'one', { x: 1 }], ['b', 'two', {}]])
 })
 
 test('an error inside a stream is thrown as the failure it stands for', () => {
   assert.throws(() => parse('anthropic', fixture('anthropic-error.sse')), (e) => e.code === 'rate-limited' && /Overloaded/.test(e.message))
   const quota = 'data: {"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","code":"insufficient_quota"}}\n\n'
-  assert.throws(() => parse('openai', quota), (e) => e.code === 'out-of-credit')
+  assert.throws(() => parse('openai', quota, Infinity, 'chat-completions'), (e) => e.code === 'out-of-credit')
   const badKey = 'event: error\ndata: {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}\n\n'
   assert.throws(() => parse('anthropic', badKey), (e) => e.code === 'key-rejected')
   // #329: a request too long for the model, refused part-way through the stream.
   const tooLong = 'event: error\ndata: {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 215000 tokens > 200000 maximum"}}\n\n'
   assert.throws(() => parse('anthropic', tooLong), (e) => e.code === 'too-long')
   const contextLength = 'data: {"error":{"message":"This model\'s maximum context length is 8192 tokens.","type":"invalid_request_error","code":"context_length_exceeded"}}\n\n'
-  assert.throws(() => parse('openai', contextLength), (e) => e.code === 'too-long')
+  assert.throws(() => parse('openai', contextLength, Infinity, 'chat-completions'), (e) => e.code === 'too-long')
 })
 
 test('the SSE reader handles CRLF, comments, multi-line data and a final event with no blank line', () => {
@@ -221,9 +221,9 @@ test('#346: an AI Provider saved with a Max tokens sends it; one saved without l
   }
 })
 
-test('OpenAI request: Chat Completions with tool_choice auto, streamed usage and tool results as tool messages', () => {
+test('OpenAI request on Chat Completions (its fallback, #379): tool_choice auto, streamed usage and tool results as tool messages', () => {
   const provider = normaliseAiProvider({ type: 'openai', address: 'https://api.openai.com/v1', key: 'sk-1', model: 'gpt-x', temperature: 0.3, maxTokens: 500, advanced: { topP: 0.9, topK: 40, minP: 0.1, stop: ['END'] } })
-  const req = buildChatRequest(provider, { system: 'Be brief.', messages: HISTORY, tools: [TOOL] })
+  const req = buildChatRequest(provider, { system: 'Be brief.', messages: HISTORY, tools: [TOOL] }, 'chat-completions')
   assert.equal(req.url, 'https://api.openai.com/v1/chat/completions')
   assert.deepEqual(req.headers, { 'Content-Type': 'application/json', Authorization: 'Bearer sk-1' })
   assert.equal(req.body.stream, true)
@@ -272,15 +272,9 @@ test('Ollama, LM Studio and custom endpoints use the OpenAI-compatible adapter a
   assert.equal(local.headers.Authorization, undefined, 'a local model needs no key')
 })
 
-test('the Responses API is never used: the OpenAI type always posts to chat/completions', () => {
-  const req = buildChatRequest(normaliseAiProvider({ type: 'openai', address: 'https://api.openai.com/v1', key: 'k', model: 'gpt-6' }), { messages: [{ role: 'user', text: 'x' }] })
-  assert.match(req.url, /\/chat\/completions$/)
-  assert.ok(!('input' in req.body))
-})
-
-test('an OpenAI reasoning model is not sent a temperature', () => {
+test('an OpenAI reasoning model is not sent a temperature on Chat Completions', () => {
   const provider = normaliseAiProvider({ type: 'openai', address: 'https://api.openai.com/v1', key: 'k', model: 'o', temperature: 0.3, advanced: { reasoningEffort: 'medium' } })
-  const req = buildChatRequest(provider, { messages: [{ role: 'user', text: 'x' }] })
+  const req = buildChatRequest(provider, { messages: [{ role: 'user', text: 'x' }] }, 'chat-completions')
   assert.equal(req.body.temperature, undefined)
   assert.equal(req.body.reasoning_effort, 'medium')
 })
@@ -373,10 +367,14 @@ test('#328 OpenRouter to an Anthropic model: the last message carries the moving
     normaliseAiProvider({ type: 'openai', address: 'https://api.openai.com/v1', key: 'k', model: 'gpt-x' }),
     normaliseAiProvider({ type: 'ollama', address: 'http://localhost:11434', model: 'llama' }),
   ]) {
-    const plain = buildChatRequest(provider, { system: SYSTEM, cachePrefix: STABLE, messages })
+    const plain = buildChatRequest(provider, { system: SYSTEM, cachePrefix: STABLE, messages }, 'chat-completions')
     assert.ok(!JSON.stringify(plain.body).includes('cache_control'), provider.type)
     assert.equal(plain.body.messages.at(-1).content, 'export const A = 1', provider.type)
   }
+  // #379: nor on the Responses API, where the tool result is the last input item.
+  const responses = buildChatRequest(normaliseAiProvider({ type: 'openai', address: 'https://api.openai.com/v1', key: 'k', model: 'gpt-x' }), { system: SYSTEM, cachePrefix: STABLE, messages })
+  assert.ok(!JSON.stringify(responses.body).includes('cache_control'))
+  assert.deepEqual(responses.body.input.at(-1), { type: 'function_call_output', call_id: 'r1', output: 'export const A = 1' })
 })
 
 // Anthropic walks back at most 20 positions from a cache point to find an earlier entry. A reply that makes many tool calls at once adds a
@@ -437,10 +435,14 @@ test('#328 OpenRouter to an Anthropic model: the same bridge after many tool cal
 test('#294 OpenAI-style requests are left as they are: the order of the prompt is what lets the AI Provider cache it', () => {
   for (const type of ['openai', 'ollama', 'lmstudio', 'custom']) {
     const provider = normaliseAiProvider({ type, address: 'http://localhost:1234', key: 'k', model: 'm' })
-    const req = buildChatRequest(provider, { system: SYSTEM, cachePrefix: STABLE, messages: [{ role: 'user', text: 'x' }] })
+    const req = buildChatRequest(provider, { system: SYSTEM, cachePrefix: STABLE, messages: [{ role: 'user', text: 'x' }] }, 'chat-completions')
     assert.deepEqual(req.body.messages[0], { role: 'system', content: SYSTEM }, type)
     assert.ok(!JSON.stringify(req.body).includes('cache_control'), type)
   }
+  // #379: on the Responses API the whole system text, unsplit, is the instructions, which lead every request.
+  const responses = buildChatRequest(normaliseAiProvider({ type: 'openai', address: 'http://localhost:1234', key: 'k', model: 'm' }), { system: SYSTEM, cachePrefix: STABLE, messages: [{ role: 'user', text: 'x' }] })
+  assert.equal(responses.body.instructions, SYSTEM)
+  assert.ok(!JSON.stringify(responses.body).includes('cache_control'))
 })
 
 test('#294 OpenRouter: a cache point for the Anthropic models it routes to, nothing for the others', () => {
@@ -455,4 +457,130 @@ test('#294 a complete (non-streamed) Anthropic answer counts all the input, cach
   const provider = normaliseAiProvider({ type: 'anthropic', address: 'https://api.anthropic.com', key: 'k', model: 'm' })
   const events = eventsFromCompleteResponse(provider, { content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn', usage: { input_tokens: 7, cache_read_input_tokens: 90, cache_creation_input_tokens: 3, output_tokens: 4 } })
   assert.deepEqual(events.find((e) => e.type === 'usage'), { type: 'usage', inputTokens: 100, outputTokens: 4, cacheReadTokens: 90, cacheWriteTokens: 3 })
+})
+
+// ---------- #379 (ADR-0075): the OpenAI type talks to the Responses API ----------
+
+const gpt = (over = {}) => normaliseAiProvider({ type: 'openai', address: 'https://example.openai.azure.com/openai/v1/', key: 'k', model: 'gpt-6', ...over })
+
+test('#379: an OpenAI-type request goes to the Responses API, the system text as instructions and the conversation as input', () => {
+  const messages = [
+    { role: 'user', text: 'Here is the brief.', images: [{ mediaType: 'image/png', data: 'AAAA' }], documents: [{ mediaType: 'application/pdf', filename: 'brief.pdf', data: 'BBBB' }] },
+    { role: 'assistant', text: 'Thanks.' },
+    { role: 'user', text: 'Go on.' },
+  ]
+  const req = buildChatRequest(gpt({ maxTokens: 4000 }), { system: 'Be brief.', messages })
+  assert.equal(req.url, 'https://example.openai.azure.com/openai/v1/responses')
+  assert.equal(req.headers.Authorization, 'Bearer k')
+  assert.equal(req.body.model, 'gpt-6')
+  assert.equal(req.body.instructions, 'Be brief.')
+  assert.equal(req.body.stream, true)
+  assert.equal(req.body.store, false, 'nothing is kept by the AI Provider between calls')
+  assert.equal(req.body.max_output_tokens, 4000)
+  assert.deepEqual(req.body.input, [
+    {
+      role: 'user',
+      content: [
+        { type: 'input_text', text: 'Here is the brief.' },
+        { type: 'input_image', image_url: 'data:image/png;base64,AAAA' },
+        { type: 'input_file', filename: 'brief.pdf', file_data: 'data:application/pdf;base64,BBBB' },
+      ],
+    },
+    { role: 'assistant', content: 'Thanks.' },
+    { role: 'user', content: 'Go on.' },
+  ])
+  for (const chatOnly of ['messages', 'stream_options', 'max_completion_tokens', 'reasoning_effort']) assert.ok(!(chatOnly in req.body), chatOnly)
+})
+
+test('#379: on the Responses API a reasoning effort is sent as reasoning.effort, with no temperature; without one the temperature goes', () => {
+  const reasoning = buildChatRequest(gpt({ temperature: 0.3, advanced: { reasoningEffort: 'high', topP: 0.9 } }), { messages: [{ role: 'user', text: 'x' }] })
+  assert.deepEqual(reasoning.body.reasoning, { effort: 'high' })
+  assert.equal(reasoning.body.temperature, undefined)
+  assert.equal(reasoning.body.top_p, 0.9)
+  const plain = buildChatRequest(gpt({ temperature: 0.3 }), { messages: [{ role: 'user', text: 'x' }] })
+  assert.equal(plain.body.temperature, 0.3)
+  assert.equal(plain.body.reasoning, undefined)
+})
+
+test('#379: Chat Completions is still used for an OpenAI-type request asked for in that format, and for every other OpenAI-style type', () => {
+  const chat = buildChatRequest(gpt(), { messages: [{ role: 'user', text: 'x' }] }, 'chat-completions')
+  assert.equal(chat.url, 'https://example.openai.azure.com/openai/v1/chat/completions')
+  assert.ok(Array.isArray(chat.body.messages))
+  for (const type of ['openrouter', 'ollama', 'lmstudio', 'custom']) {
+    const req = buildChatRequest(normaliseAiProvider({ type, address: 'https://llm.example.com/v1', model: 'm' }), { messages: [{ role: 'user', text: 'x' }] })
+    assert.match(req.url, /\/chat\/completions$/, type)
+  }
+})
+
+test('#379: the Responses stream gives the same internal events, with usage and cached tokens, however it is split', () => {
+  for (const size of [Infinity, 1, 7]) {
+    const events = parse('openai', fixture('openai-responses-text.sse'), size, 'responses')
+    assert.deepEqual(events.map((e) => e.type), ['text', 'text', 'usage', 'done'], `chunk ${size}`)
+    assert.equal(events.filter((e) => e.type === 'text').map((e) => e.text).join(''), 'Hello, architect.')
+    assert.deepEqual(events.find((e) => e.type === 'usage'), { type: 'usage', inputTokens: 120, outputTokens: 20, cacheReadTokens: 64, cacheWriteTokens: 0 })
+    assert.equal(events.at(-1).stopReason, 'stop')
+  }
+})
+
+test('#379: a Responses answer stopped by the output limit ends as cut off, and an error in the stream is thrown', () => {
+  const incomplete = `event: response.output_text.delta\ndata: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Half"}\n\nevent: response.incomplete\ndata: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":5,"output_tokens":9}}}\n\n`
+  const events = parse('openai', incomplete, Infinity, 'responses')
+  assert.equal(events.at(-1).stopReason, 'length')
+  const failed = `event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed","error":{"code":"rate_limit_exceeded","message":"Slow down"}}}\n\n`
+  assert.throws(() => parse('openai', failed, Infinity, 'responses'), (e) => e.code === 'rate-limited')
+  const error = `event: error\ndata: {"type":"error","code":"server_error","message":"Something broke"}\n\n`
+  assert.throws(() => parse('openai', error, Infinity, 'responses'), (e) => /Something broke/.test(e.message))
+})
+
+test('#379: a complete (non-streamed) Responses answer gives the same events', () => {
+  const body = { status: 'completed', output: [{ type: 'reasoning', summary: [] }, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi there' }] }], usage: { input_tokens: 2, output_tokens: 3, input_tokens_details: { cached_tokens: 1 } } }
+  const events = eventsFromCompleteResponse(gpt(), body, 'responses')
+  assert.deepEqual(events, [{ type: 'text', text: 'Hi there' }, { type: 'usage', inputTokens: 2, outputTokens: 3, cacheReadTokens: 1, cacheWriteTokens: 0 }, { type: 'done', stopReason: 'stop' }])
+})
+
+// ---------- #380: tool calls over the Responses API ----------
+
+test('#380: an OpenAI-type request that carries tools goes to the Responses API with function tools in its shape and the reasoning effort kept', () => {
+  const tools = [{ name: 'ask_architect', description: 'Ask', parameters: { type: 'object', properties: {} } }]
+  const messages = [
+    { role: 'user', text: 'Go.' },
+    { role: 'assistant', text: 'Drafting.', toolCalls: [{ id: 'call_1', name: 'draft_field', input: { field: 'a.b', value: 'x' } }, { id: 'call_2', name: 'draft_field', input: { field: 'a.c', value: 'y' } }] },
+    { role: 'tool', toolCallId: 'call_1', content: 'Drafted.' },
+    { role: 'tool', toolCallId: 'call_2', content: 'Drafted too.' },
+  ]
+  const req = buildChatRequest(gpt({ advanced: { reasoningEffort: 'high' } }), { system: 'S', messages, tools })
+  assert.match(req.url, /\/responses$/)
+  assert.deepEqual(req.body.tools, [{ type: 'function', name: 'ask_architect', description: 'Ask', parameters: { type: 'object', properties: {} }, strict: false }])
+  assert.equal(req.body.tool_choice, 'auto')
+  assert.deepEqual(req.body.reasoning, { effort: 'high' })
+  assert.deepEqual(req.body.input.slice(1), [
+    { role: 'assistant', content: 'Drafting.' },
+    { type: 'function_call', call_id: 'call_1', name: 'draft_field', arguments: '{"field":"a.b","value":"x"}' },
+    { type: 'function_call', call_id: 'call_2', name: 'draft_field', arguments: '{"field":"a.c","value":"y"}' },
+    { type: 'function_call_output', call_id: 'call_1', output: 'Drafted.' },
+    { type: 'function_call_output', call_id: 'call_2', output: 'Drafted too.' },
+  ])
+})
+
+test('#380: the Responses stream gives text, then each function call started and complete, and usage, however it is split', () => {
+  for (const size of [Infinity, 1, 7]) {
+    const events = parse('openai', fixture('openai-responses-tool-call.sse'), size, 'responses')
+    assert.deepEqual(events.map((e) => e.type), ['text', 'tool-start', 'tool-call', 'tool-start', 'tool-call', 'usage', 'done'], `chunk ${size}`)
+    const [card, draft] = events.filter((e) => e.type === 'tool-call')
+    assert.deepEqual(card, { type: 'tool-call', id: 'call_card', name: 'ask_architect', input: CARD_INPUT })
+    assert.deepEqual(draft.input, { field: 'details.summary', value: 'Move to managed hosting.' })
+    assert.deepEqual(events.find((e) => e.type === 'usage'), { type: 'usage', inputTokens: 900, outputTokens: 150, cacheReadTokens: 800, cacheWriteTokens: 0 })
+    assert.equal(events.at(-1).stopReason, 'tool_calls')
+  }
+})
+
+test('#380: a function call the output limit stopped part-way is passed on unfinished, for the AI client to answer as cut off', () => {
+  const stream = fixture('openai-responses-tool-call.sse')
+  const second = stream.indexOf('event: response.function_call_arguments.delta', stream.indexOf('event: response.function_call_arguments.delta') + 1)
+  const cut = stream.slice(0, second) + 'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":9,"output_tokens":4096}}}\n\n'
+  const events = parse('openai', cut, Infinity, 'responses')
+  const call = events.find((e) => e.type === 'tool-call')
+  assert.equal(call.input, null)
+  assert.match(call.invalid, /not valid JSON/)
+  assert.equal(events.at(-1).stopReason, 'length')
 })

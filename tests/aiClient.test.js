@@ -57,6 +57,8 @@ function fakeAi(handler) {
 
 const anthropic = (over = {}) => providers.addAiProvider({ name: 'Work Anthropic', type: 'anthropic', address: 'https://api.anthropic.com', key: 'sk-ant-1', model: 'claude-x', ...over })
 const openai = (over = {}) => providers.addAiProvider({ name: 'OpenAI', type: 'openai', address: 'https://api.openai.com/v1', key: 'sk-1', model: 'gpt-x', ...over })
+// #380 (ADR-0075): the OpenAI type talks to the Responses API, so the Chat Completions behaviour is shown on an OpenAI-compatible endpoint.
+const compatible = (over = {}) => providers.addAiProvider({ name: 'Compatible', type: 'custom', address: 'https://llm.example.com/v1', key: 'sk-1', model: 'gpt-x', ...over })
 
 const validCard = { questions: [{ question: 'Which colour?', options: [{ label: 'Red' }, { label: 'Blue' }], recommended: 'Red', why: 'Warmer.' }] }
 const oneOptionCard = { questions: [{ question: 'Which colour?', options: [{ label: 'Red' }], recommended: 'Red' }] }
@@ -99,7 +101,7 @@ test('a local model on this computer is called straight from the browser, with n
 })
 
 test('an endpoint that answers with one JSON body instead of a stream still works', async () => {
-  const p = openai()
+  const p = compatible()
   const ai = fakeAi(() => jsonRes(200, { choices: [{ message: { content: 'Hi there' }, finish_reason: 'stop' }], usage: { prompt_tokens: 2, completion_tokens: 3 } }))
   const result = await client.runTurn(p, { messages: [{ role: 'user', text: 'hi' }] }, { fetchImpl: ai.fetchImpl })
   assert.equal(result.kind, 'chat')
@@ -130,7 +132,7 @@ test('a card is shown only once its call is complete, with "preparing questions"
 })
 
 test('a citation of a Source document that does not exist is sent back as an error, once; the corrected card is accepted', async () => {
-  const p = openai()
+  const p = compatible()
   const bad = { questions: [{ ...validCard.questions[0], source: { document: 'src-404' } }] }
   const good = { questions: [{ ...validCard.questions[0], source: { document: 'src-1' } }] }
   const ai = fakeAi((_req, n) => sse(openAiToolStream(n === 0 ? bad : good)))
@@ -151,7 +153,7 @@ test('a citation of a Source document that does not exist is sent back as an err
 })
 
 test('an invalid card is returned once only: still invalid on the retry, the turn shows as chat', async () => {
-  const p = openai({ name: 'Tools' })
+  const p = compatible({ name: 'Tools' })
   const ai = fakeAi(() => sse(openAiToolStream(oneOptionCard)))
   const result = await client.runTurn(p, { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: ai.fetchImpl })
   assert.equal(ai.calls.length, 2, 'one call, one retry, no more')
@@ -161,7 +163,7 @@ test('an invalid card is returned once only: still invalid on the retry, the tur
 })
 
 test('a model that does not use the tool but writes a gantry-questions block gets the same cards', async () => {
-  const p = openai()
+  const p = compatible()
   const block = '```gantry-questions\n' + JSON.stringify(validCard) + '\n```'
   const ai = fakeAi(() => sse(openAiTextStream(`Some thoughts.\n\n${block}`)))
   const log = []
@@ -175,7 +177,7 @@ test('a model that does not use the tool but writes a gantry-questions block get
 })
 
 test('in text-fallback mode no tool is sent and the fallback instructions are added to the system prompt', async () => {
-  const p = openai()
+  const p = compatible()
   providers.setAiProviderTest(p.id, { status: 'passed', questionCards: 'text' })
   const stored = providers.getAiProvider(p.id)
   assert.equal(client.questionCardMode(stored), 'text')
@@ -189,7 +191,7 @@ test('in text-fallback mode no tool is sent and the fallback instructions are ad
 })
 
 test('nothing parseable is chat: plain text, a broken block, and an invalid block are all shown as the AI wrote them', async () => {
-  const p = openai()
+  const p = compatible()
   for (const text of ['What would you like to do next?', '```gantry-questions\n{broken\n```', '```gantry-questions\n' + JSON.stringify(oneOptionCard) + '\n```']) {
     const ai = fakeAi(() => sse(openAiTextStream(text)))
     const result = await client.runTurn(p, { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: ai.fetchImpl })
@@ -200,7 +202,7 @@ test('nothing parseable is chat: plain text, a broken block, and an invalid bloc
 })
 
 test('a call to the caller’s own tool comes back as a tool turn, with the card tool still on offer', async () => {
-  const p = openai()
+  const p = compatible()
   const ai = fakeAi(() => sse(openAiToolStream({ id: 'src-1' }, 'read_document_section')))
   const tool = { name: 'read_document_section', description: 'Read.', parameters: { type: 'object' } }
   const result = await client.runTurn(p, { messages: [{ role: 'user', text: 'go' }], tools: [tool] }, { fetchImpl: ai.fetchImpl })
@@ -248,7 +250,7 @@ test('#344: a reply Anthropic stopped at max_tokens is cut off, and only the cal
 })
 
 test('#344: an OpenAI-compatible reply that finished with "length" is cut off; one that finished normally is not', async () => {
-  const p = openai()
+  const p = compatible()
   const chunk = (delta, finish = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
   const cut = chunk({ tool_calls: [{ index: 0, id: 'call_1', function: { name: 'draft_field', arguments: '{"field": "details.notes", "value": "Lo' } }] }) + chunk({}, 'length') + 'data: [DONE]\n\n'
   let result = await client.runTurn(p, { messages: [{ role: 'user', text: 'go' }], tools: [draftTool] }, { fetchImpl: fakeAi(() => sse(cut)).fetchImpl })
@@ -260,7 +262,7 @@ test('#344: an OpenAI-compatible reply that finished with "length" is cut off; o
 })
 
 test('#344: a question card the output limit cut off goes back once saying the reply reached the output limit, not just that the JSON was invalid', async () => {
-  const p = openai()
+  const p = compatible()
   const chunk = (delta, finish = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
   const cut = chunk({ tool_calls: [{ index: 0, id: 'call_1', function: { name: ASK_TOOL_NAME, arguments: '{"questions": [{"question": "Which col' } }] }) + chunk({}, 'length') + 'data: [DONE]\n\n'
   const ai = fakeAi((_req, n) => sse(n === 0 ? cut : openAiToolStream(validCard)))
@@ -296,13 +298,13 @@ test('#344: a call the output limit cut off before any of its arguments arrived 
   // OpenAI-compatible: the call's name arrived but none of its arguments, and the reply finished with `length`.
   const chunk = (delta, finish = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
   const named = chunk({ tool_calls: [{ index: 0, id: 'call_1', function: { name: 'draft_field', arguments: '' } }] }) + chunk({}, 'length') + 'data: [DONE]\n\n'
-  result = await client.runTurn(openai(), { messages: [{ role: 'user', text: 'go' }], tools: [draftTool] }, { fetchImpl: fakeAi(() => sse(named)).fetchImpl })
+  result = await client.runTurn(compatible(), { messages: [{ role: 'user', text: 'go' }], tools: [draftTool] }, { fetchImpl: fakeAi(() => sse(named)).fetchImpl })
   assert.equal(result.cutOff, true)
   assert.equal(result.otherToolCalls[0].cutOff, true)
 })
 
 test('#344: a reply with an invalid question card and a draft the output limit cut off: the retry says it was cut off, and so does the draft', async () => {
-  const p = openai()
+  const p = compatible()
   const chunk = (delta, finish = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
   const badCard = { questions: [{ ...validCard.questions[0], options: [{ label: 'Red' }] }] } // whole JSON, but one option is not a choice
   const reply =
@@ -321,7 +323,7 @@ test('#344: a reply with an invalid question card and a draft the output limit c
 })
 
 test('#344: an invalid question card in a reply the output limit cut off after its calls: the retry carries a note that the reply was cut off', async () => {
-  const p = openai()
+  const p = compatible()
   const chunk = (delta, finish = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
   const badCard = { questions: [{ ...validCard.questions[0], options: [{ label: 'Red' }] }] }
   const reply = chunk({ tool_calls: [{ index: 0, id: 'card_1', function: { name: ASK_TOOL_NAME, arguments: JSON.stringify(badCard) } }] }) + chunk({}, 'length') + 'data: [DONE]\n\n'
@@ -378,7 +380,7 @@ test('a refusal of a request as too long for the model is "too-long", from every
   assert.match(anthropicTooLong.err.message, /Work Anthropic says the conversation is too long for the model: prompt is too long/)
   assert.equal(anthropicTooLong.calls, 1, 'not sent again without its temperature: that would not make it shorter')
 
-  const o = openai()
+  const o = compatible()
   const tooLong = [
     jsonRes(400, { type: 'error', error: { type: 'invalid_request_error', message: 'input length and `max_tokens` exceed context limit: 190000 + 21333 > 200000, decrease input length or `max_tokens` and try again' } }),
     jsonRes(413, { type: 'error', error: { type: 'request_too_large', message: 'Request exceeds the maximum allowed number of bytes.' } }),
@@ -555,7 +557,7 @@ test('Ollama’s /api/show capabilities are the hint', async () => {
 })
 
 test('images are probed with a picture when nothing is published, and a refusal means "no"', async () => {
-  const p = openai()
+  const p = compatible()
   const models = { data: [{ id: 'gpt-x' }] }
   const reads = fakeAi((req) => (req.method === 'GET' ? jsonRes(200, models) : req.body.tools ? sse(openAiToolStream(validCard)) : sse(openAiTextStream('Red'))))
   const yes = await client.testConnection(providers.getAiProvider(p.id), { fetchImpl: reads.fetchImpl })
@@ -756,10 +758,12 @@ function noReasoningWithToolsAi() {
       return jsonRes(400, { error: { message: REASONING_WITH_TOOLS_REFUSAL, type: 'invalid_request_error', param: 'reasoning_effort', code: null } })
     }
     if (req.body.tools) return sse(openAiToolStream(validCard))
+    if (req.url.endsWith('/responses')) return sse(responsesTextStream(req.body.input.some((m) => Array.isArray(m.content)) ? 'Red' : 'Hello'))
     return sse(openAiTextStream(req.body.messages.some((m) => Array.isArray(m.content)) ? 'Red' : 'Hello'))
   })
 }
-const foundry = (over = {}) => openai({ name: 'AzFoundry', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol', advanced: { reasoningEffort: 'high' }, ...over })
+// #380: the OpenAI type now talks to the Responses API, where this refusal doesn't arise; it is met on Chat Completions, shown here on an OpenAI-compatible endpoint.
+const foundry = (over = {}) => compatible({ name: 'AzFoundry', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol', advanced: { reasoningEffort: 'high' }, ...over })
 
 test('#378: Test connection on a model that refuses tools with a reasoning effort finds native question cards, and says reasoning is off for tool calls', async () => {
   map.delete(client.REASONING_REFUSALS_KEY)
@@ -787,7 +791,7 @@ test('#378: an interview turn on a model tested native, that refuses tools with 
   assert.ok(ai.calls[1].body.tools.length, 'the same tools go again')
   assert.ok(heard.includes('reasoning-retry'), 'the caller hears why the call went again')
   const stored = map.get(client.REASONING_REFUSALS_KEY)
-  assert.deepEqual(JSON.parse(stored), [{ type: 'openai', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol' }])
+  assert.deepEqual(JSON.parse(stored), [{ type: 'custom', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol' }])
   assert.ok(!stored.includes('sk-1'), 'never the key')
 
   // After a reload, a call with tools goes out with none first time; a call without tools keeps the architect's effort.
@@ -823,4 +827,222 @@ test('#378: a model that refuses reasoning effort none as well is not remembered
   const refusing = fakeAi(() => jsonRes(400, { type: 'error', error: { type: 'invalid_request_error', message: 'reasoning_effort is not supported with tools' } }))
   await assert.rejects(() => page.runTurn(providers.getAiProvider(a.id), { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: refusing.fetchImpl }))
   assert.equal(refusing.calls.length, 1)
+})
+
+// ---------- #379 (ADR-0075): the OpenAI type talks to the Responses API ----------
+
+function responsesTextStream(text, usage = { input_tokens: 10, output_tokens: 5, input_tokens_details: { cached_tokens: 4 } }) {
+  const ev = (obj) => `event: ${obj.type}\ndata: ${JSON.stringify(obj)}\n\n`
+  return ev({ type: 'response.created', response: { status: 'in_progress' } }) + ev({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: text }) + ev({ type: 'response.completed', response: { status: 'completed', usage } })
+}
+// An OpenAI-type AI Provider that answers on both APIs, or (`responses: false`) only on Chat Completions, as an older compatible address would.
+function bothApisAi({ responses = true } = {}) {
+  return fakeAi((req) => {
+    if (req.method === 'GET') return jsonRes(200, { data: [{ id: 'gpt-6' }] })
+    if (req.url.endsWith('/responses')) return responses ? sse(responsesTextStream(req.body.input.some((i) => Array.isArray(i.content)) ? 'Red' : 'Hello')) : jsonRes(404, { error: { message: 'Resource not found' } })
+    if (req.body.tools) return sse(openAiToolStream(validCard))
+    return sse(openAiTextStream('Hello'))
+  })
+}
+const gpt6 = (over = {}) => openai({ name: 'GPT-6', model: 'gpt-6', ...over })
+
+test('#379: an OpenAI-type call with no tools goes to the Responses API and its stream comes back as text and usage', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const p = gpt6({ advanced: { reasoningEffort: 'medium' } })
+  const ai = bothApisAi()
+  const events = []
+  for await (const e of client.streamChat(providers.getAiProvider(p.id), { system: 'S', messages: [{ role: 'user', text: 'hi' }] }, { fetchImpl: ai.fetchImpl })) events.push(e)
+  assert.equal(ai.calls[0].url, 'https://api.openai.com/v1/responses')
+  assert.deepEqual(ai.calls[0].body.reasoning, { effort: 'medium' })
+  assert.equal(events.filter((e) => e.type === 'text').map((e) => e.text).join(''), 'Hello')
+  assert.deepEqual(events.find((e) => e.type === 'usage'), { type: 'usage', inputTokens: 10, outputTokens: 5, cacheReadTokens: 4, cacheWriteTokens: 0 })
+})
+
+test('#379: Test connection on an OpenAI-type AI Provider checks images over the Responses API', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const p = gpt6({ name: 'GPT-6 test' })
+  const ai = bothApisAi()
+  const result = await client.testConnection(providers.getAiProvider(p.id), { fetchImpl: ai.fetchImpl })
+  assert.equal(result.status, 'passed')
+  assert.equal(result.readsImages, true)
+  const imageProbe = ai.calls.find((c) => c.method === 'POST' && !c.body.tools)
+  assert.equal(imageProbe.url, 'https://api.openai.com/v1/responses')
+})
+
+test('#379: an address without the Responses API falls back to Chat Completions, remembered for the model once that answers, after a reload too', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const page = await import(`../web/lib/aiClient.js?fallback=${Date.now()}`)
+  const p = gpt6({ name: 'Old address', address: 'https://llm.example.com/v1' })
+  const ai = bothApisAi({ responses: false })
+  const result = await page.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'hi' }], askCards: false }, { fetchImpl: ai.fetchImpl })
+  assert.equal(result.text, 'Hello')
+  assert.deepEqual(ai.calls.map((c) => c.url.split('/').at(-1)), ['responses', 'completions'])
+  const stored = map.get(client.CHAT_COMPLETIONS_ONLY_KEY)
+  assert.deepEqual(JSON.parse(stored), [{ type: 'openai', address: 'https://llm.example.com/v1', model: 'gpt-6' }])
+  assert.ok(!stored.includes('sk-1'), 'never the key')
+
+  const reloaded = await import(`../web/lib/aiClient.js?fallback-reload=${Date.now()}`)
+  const after = bothApisAi({ responses: false })
+  await reloaded.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'again' }], askCards: false }, { fetchImpl: after.fetchImpl })
+  assert.deepEqual(after.calls.map((c) => c.url.split('/').at(-1)), ['completions'], 'straight to Chat Completions')
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+})
+
+test('#379: a 404 that Chat Completions gives too (no such model) is reported, and not remembered as a missing Responses API', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const p = gpt6({ name: 'No model', model: 'gpt-nope' })
+  const ai = fakeAi(() => jsonRes(404, { error: { message: 'The model gpt-nope does not exist' } }))
+  await assert.rejects(() => client.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'hi' }], askCards: false }, { fetchImpl: ai.fetchImpl }), (e) => e.code === 'model-not-found')
+  assert.equal(ai.calls.length, 2)
+  assert.equal(map.get(client.CHAT_COMPLETIONS_ONLY_KEY), undefined)
+})
+
+// ---------- #380 (ADR-0075): tool calls over the Responses API ----------
+
+function responsesToolStream(input, name = ASK_TOOL_NAME, callId = 'call_r1') {
+  const ev = (obj) => `event: ${obj.type}\ndata: ${JSON.stringify(obj)}\n\n`
+  const args = JSON.stringify(input)
+  const item = { id: 'fc_1', type: 'function_call', call_id: callId, name, arguments: '' }
+  return (
+    ev({ type: 'response.output_item.added', output_index: 0, item }) +
+    ev({ type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'fc_1', delta: args.slice(0, 9) }) +
+    ev({ type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'fc_1', delta: args.slice(9) }) +
+    ev({ type: 'response.output_item.done', output_index: 0, item: { ...item, arguments: args } }) +
+    ev({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 50, output_tokens: 20, input_tokens_details: { cached_tokens: 30 } } } })
+  )
+}
+// Azure AI Foundry's gpt-6.1-sol on the Responses API: tools and a reasoning effort together are fine there.
+function foundryResponsesAi() {
+  return fakeAi((req) => {
+    if (req.method === 'GET') return jsonRes(200, { data: [{ id: 'gpt-6.1-sol' }] })
+    if (!req.url.endsWith('/responses')) return assert.fail(`unexpected ${req.url}`)
+    if (req.body.tools) return sse(responsesToolStream(validCard))
+    return sse(responsesTextStream(req.body.input.some((i) => Array.isArray(i.content)) ? 'Red' : 'Hello'))
+  })
+}
+
+test('#380: the #376 AI Provider, an OpenAI-type gpt-6.1-sol with a reasoning effort, passes Test connection with native question cards and keeps its reasoning', async () => {
+  map.delete(client.REASONING_REFUSALS_KEY)
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const p = openai({ name: 'AzFoundry-gpt-6.1-sol', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol', advanced: { reasoningEffort: 'high' } })
+  const ai = foundryResponsesAi()
+  const result = await client.testConnection(providers.getAiProvider(p.id), { fetchImpl: ai.fetchImpl })
+  assert.equal(result.status, 'passed')
+  assert.equal(result.questionCards, 'native')
+  assert.equal(result.readsImages, true)
+  assert.doesNotMatch(result.steps.find((s) => s.id === 'cards').detail, /reasoning effort is switched off/)
+  const probe = ai.calls.find((c) => c.body?.tools)
+  assert.equal(probe.url, 'https://example.openai.azure.com/openai/v1/responses')
+  assert.deepEqual(probe.body.reasoning, { effort: 'high' })
+  assert.equal(probe.body.tools[0].name, ASK_TOOL_NAME)
+  assert.equal(ai.calls.filter((c) => c.body?.tools).length, 1, 'no retry')
+})
+
+test('#380: an interview turn over the Responses API: a function call comes back, its output goes back as a function_call_output, and usage is reported', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const p = openai({ name: 'GPT-6 tools', model: 'gpt-6', advanced: { reasoningEffort: 'medium' } })
+  providers.setAiProviderTest(p.id, { status: 'passed', questionCards: 'native', readsImages: true, steps: [] })
+  const draftTool = { name: 'draft_field', description: 'Draft a Field.', parameters: { type: 'object', properties: { field: { type: 'string' }, value: { type: 'string' } } } }
+  const ai = fakeAi((_req, n) => sse(n === 0 ? responsesToolStream({ field: 'details.summary', value: 'Managed hosting.' }, 'draft_field', 'call_d1') : responsesTextStream('Drafted.')))
+  const first = await client.runTurn(providers.getAiProvider(p.id), { system: 'S', messages: [{ role: 'user', text: 'go' }], tools: [draftTool] }, { fetchImpl: ai.fetchImpl })
+  assert.equal(first.kind, 'tools')
+  assert.deepEqual(first.otherToolCalls.map((c) => [c.id, c.name, c.input.field]), [['call_d1', 'draft_field', 'details.summary']])
+  assert.deepEqual(first.usage, { inputTokens: 50, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 0 })
+  assert.deepEqual(ai.calls[0].body.tools.map((t) => t.name), [ASK_TOOL_NAME, 'draft_field'])
+
+  const history = [...first.messages, first.assistantMessage, { role: 'tool', toolCallId: 'call_d1', name: 'draft_field', content: 'Drafted into the preview.' }]
+  const second = await client.runTurn(providers.getAiProvider(p.id), { system: 'S', messages: history, tools: [draftTool] }, { fetchImpl: ai.fetchImpl })
+  assert.equal(second.text, 'Drafted.')
+  const input = ai.calls[1].body.input
+  assert.deepEqual(input.find((i) => i.type === 'function_call'), { type: 'function_call', call_id: 'call_d1', name: 'draft_field', arguments: JSON.stringify({ field: 'details.summary', value: 'Managed hosting.' }) })
+  assert.deepEqual(input.at(-1), { type: 'function_call_output', call_id: 'call_d1', output: 'Drafted into the preview.' })
+})
+
+test('#380: an OpenAI-type address without the Responses API sends tool calls to Chat Completions, where #378 still covers a reasoning refusal', async () => {
+  map.delete(client.REASONING_REFUSALS_KEY)
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const page = await import(`../web/lib/aiClient.js?old-azure=${Date.now()}`)
+  const p = openai({ name: 'Older Azure', address: 'https://old.openai.azure.com/openai/v1', model: 'gpt-6.1-sol', advanced: { reasoningEffort: 'high' } })
+  const chat = noReasoningWithToolsAi()
+  const ai = fakeAi((req, n) => (req.url.endsWith('/responses') ? jsonRes(404, { error: { message: 'Resource not found' } }) : chat.fetchImpl('/api/ai/relay', { body: JSON.stringify({ url: req.url, method: req.method, headers: req.headers, body: req.body ? JSON.stringify(req.body) : undefined }) })))
+  const result = await page.testConnection(providers.getAiProvider(p.id), { fetchImpl: ai.fetchImpl })
+  assert.equal(result.questionCards, 'native')
+  assert.match(result.steps.find((s) => s.id === 'cards').detail, /reasoning effort is switched off for tool calls/i)
+  const toolCalls = ai.calls.filter((c) => c.body?.tools).map((c) => [c.url.split('/').at(-1), c.body.reasoning?.effort ?? c.body.reasoning_effort])
+  assert.deepEqual(toolCalls, [['responses', 'high'], ['completions', 'high'], ['completions', 'none']])
+  assert.deepEqual(JSON.parse(map.get(client.CHAT_COMPLETIONS_ONLY_KEY)), [{ type: 'openai', address: 'https://old.openai.azure.com/openai/v1', model: 'gpt-6.1-sol' }])
+  map.delete(client.REASONING_REFUSALS_KEY)
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+})
+
+// ---------- #379/#380 review ----------
+
+test('#380: a model remembered by #378 as refusing tools with a reasoning effort keeps its reasoning on the Responses API', async () => {
+  map.set(client.REASONING_REFUSALS_KEY, JSON.stringify([{ type: 'openai', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol' }]))
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const page = await import(`../web/lib/aiClient.js?upgraded=${Date.now()}`)
+  const p = openai({ name: 'Upgraded from 0.16.7', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol', advanced: { reasoningEffort: 'high' } })
+  const ai = foundryResponsesAi()
+  const result = await page.testConnection(providers.getAiProvider(p.id), { fetchImpl: ai.fetchImpl })
+  assert.equal(result.questionCards, 'native')
+  assert.deepEqual(ai.calls.find((c) => c.body?.tools).body.reasoning, { effort: 'high' })
+  assert.doesNotMatch(result.steps.find((s) => s.id === 'cards').detail, /reasoning effort is switched off/)
+  map.delete(client.REASONING_REFUSALS_KEY)
+})
+
+test('#380: function tools on the Responses API are not strict, as on Chat Completions', async () => {
+  const { buildChatRequest } = await import('../web/lib/aiAdapters.js')
+  const req = buildChatRequest(providers.getAiProvider(openai({ name: 'Strict' }).id), { messages: [{ role: 'user', text: 'x' }], tools: [{ name: 't', description: 'd', parameters: { type: 'object', properties: { a: { type: 'string' } } } }] })
+  assert.equal(req.body.tools[0].strict, false)
+})
+
+test('#380: two function calls in one turn over the Responses API both go back as function_call_output items', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const p = openai({ name: 'Two calls', model: 'gpt-6' })
+  providers.setAiProviderTest(p.id, { status: 'passed', questionCards: 'native', readsImages: true, steps: [] })
+  const draftTool = { name: 'draft_field', description: 'Draft.', parameters: { type: 'object', properties: {} } }
+  const ai = fakeAi((_req, n) => sse(n === 0 ? fixture('openai-responses-tool-call.sse') : responsesTextStream('Done.')))
+  const first = await client.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'go' }], tools: [draftTool], knownSources: ['src-1'] }, { fetchImpl: ai.fetchImpl })
+  assert.equal(first.kind, 'cards')
+  assert.deepEqual(first.assistantMessage.toolCalls.map((c) => c.id), ['call_card', 'call_draft'])
+  const results = [{ role: 'tool', toolCallId: 'call_card', content: 'Cost' }, { role: 'tool', toolCallId: 'call_draft', content: 'Drafted.' }]
+  await client.runTurn(providers.getAiProvider(p.id), { messages: [...first.messages, first.assistantMessage, ...results], tools: [draftTool] }, { fetchImpl: ai.fetchImpl })
+  const outputs = ai.calls[1].body.input.filter((i) => i.type === 'function_call_output')
+  assert.deepEqual(outputs, [{ type: 'function_call_output', call_id: 'call_card', output: 'Cost' }, { type: 'function_call_output', call_id: 'call_draft', output: 'Drafted.' }])
+})
+
+test('#380: an invalid question card over the Responses API goes back once, as on Chat Completions', async () => {
+  const p = openai({ name: 'Invalid card', model: 'gpt-6' })
+  providers.setAiProviderTest(p.id, { status: 'passed', questionCards: 'native', readsImages: true, steps: [] })
+  const ai = fakeAi((_req, n) => sse(responsesToolStream(n === 0 ? oneOptionCard : validCard)))
+  const result = await client.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: ai.fetchImpl })
+  assert.equal(result.kind, 'cards')
+  assert.equal(result.retried, true)
+  const errorBack = ai.calls[1].body.input.find((i) => i.type === 'function_call_output')
+  assert.equal(errorBack.call_id, 'call_r1')
+})
+
+test('#380: a model\'s refusal over the Responses API shows as its words, not an empty reply', async () => {
+  const { createParser, eventsFromCompleteResponse } = await import('../web/lib/aiAdapters.js')
+  const parser = createParser(providers.getAiProvider(openai({ name: 'Refuses' }).id), 'responses')
+  const events = [...parser.feed({ data: JSON.stringify({ type: 'response.refusal.delta', output_index: 0, content_index: 0, delta: 'I can’t help with that.' }) }), ...parser.finish()]
+  assert.equal(events.find((e) => e.type === 'text').text, 'I can’t help with that.')
+  const complete = eventsFromCompleteResponse({ type: 'openai' }, { output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'No.' }] }] }, 'responses')
+  assert.equal(complete[0].text, 'No.')
+})
+
+test('#379: an address that refuses the Responses API with a 400 saying so falls back to Chat Completions; another 400 does not', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const page = await import(`../web/lib/aiClient.js?fallback-400=${Date.now()}`)
+  const p = openai({ name: 'Foundry no Responses', address: 'https://nr.openai.azure.com/openai/v1', model: 'gpt-x' })
+  const unsupported = fakeAi((req) => (req.url.endsWith('/responses') ? jsonRes(400, { error: { code: 'OperationNotSupported', message: 'The responses operation does not work with the specified model, gpt-x.' } }) : sse(openAiTextStream('Hello'))))
+  const r = await page.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'hi' }], askCards: false }, { fetchImpl: unsupported.fetchImpl })
+  assert.equal(r.text, 'Hello')
+  assert.deepEqual(unsupported.calls.map((c) => c.url.split('/').at(-1)), ['responses', 'completions'])
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+
+  const q = openai({ name: 'Bad input', model: 'gpt-6' })
+  const bad = fakeAi(() => jsonRes(400, { error: { message: "Invalid value for 'input[0].content'." } }))
+  await assert.rejects(() => page.runTurn(providers.getAiProvider(q.id), { messages: [{ role: 'user', text: 'hi' }], askCards: false }, { fetchImpl: bad.fetchImpl }))
+  assert.equal(bad.calls.length, 1)
 })
