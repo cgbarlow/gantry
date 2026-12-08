@@ -2,6 +2,8 @@
 
 **Gantry turns the evidence you gather into the documents a gated process asks for. You bring good inputs; the AI interview drafts from them, asks you about the gaps and contradictions, and holds the work to the process's standards; you decide what is saved.**
 
+**Jump to:** [Install](#installation) · [Try it](#try-it) · [User Guide](docs/user-guide/index.md) · [Operator Guide](docs/operator-guide.md) (run it for a team) · [Executive Summary](docs/exec-summary.md) (the short version)
+
 Most people use Gantry through its web UI and its **AI interview**. Your job is to gather high-quality inputs (a client brief, requirements, meeting notes, an earlier design, a web page, the code itself) and give them to Gantry as **Source documents**. The AI interview reads them, drafts each Stage's Fields, cites the document every fact came from, and asks you about whatever is missing or doesn't agree. It holds the draft to the process's quality bar: what each Gate requires, how much to write in each Field, a source for every figure, and a Key decision only where there is a real trade-off.
 
 You stay in the driver's seat. You answer the questions, edit the drafts and save. Nothing the AI writes is saved until you confirm it, AI-written content stays `draft` until a person agrees it, and the AI never passes a Gate that needs a person's approval. The AI does the transcribing; you do the judging.
@@ -13,8 +15,6 @@ Gantry itself knows nothing about design, recruitment or anything else. Every us
 The web UI and the AI are not the only way in. Modules are plain Markdown files you can edit by hand, the `gantry` CLI checks and renders them, and an outside agent such as Claude Code can do what the web UI does through the Gantry MCP server (see [Working with agents](#working-with-agents)).
 
 The thinking behind Gantry is set out in [*The Organisation as Code*](https://agentics.org.nz/blog/the-organisation-as-code/), an essay on running work the way good software is built. Gantry is one of its worked examples.
-
-**Where to go next:** [Try it](#try-it) to get Gantry running, the [User Guide](docs/user-guide/index.md) for how to use it, the [Operator Guide](docs/operator-guide.md) to run it for a team, or the [Executive Summary](docs/exec-summary.md) for the short version.
 
 ![The AI interview on the SOAP Stage of the gantry example: four Source documents in the left rail, the AI's summary and a round of two question cards in the centre, each with a recommended answer and the reason for it, and the live draft of the Stage's Modules on the right](docs/images/readme-ai-interview.png)
 
