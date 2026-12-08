@@ -178,7 +178,8 @@ test('a model that refuses the temperature setting: the line says the call is go
 
 test('#378: a model that refuses tools with a reasoning effort: the line says the call is going again without it', async () => {
   map.delete('gantry:ai-refuses-reasoning-with-tools')
-  const provider = providers.addAiProvider({ name: 'AzFoundry', type: 'openai', address: 'https://example.openai.azure.com/openai/v1', key: 'k', model: 'gpt-6.1-sol', advanced: { reasoningEffort: 'high' } })
+  // #380: an OpenAI-type AI Provider talks to the Responses API, so the refusal is shown on an OpenAI-compatible endpoint on Chat Completions.
+  const provider = providers.addAiProvider({ name: 'AzFoundry', type: 'custom', address: 'https://example.openai.azure.com/openai/v1', key: 'k', model: 'gpt-6.1-sol', advanced: { reasoningEffort: 'high' } })
   providers.setAiProviderTest(provider.id, { status: 'passed', testedAt: 'now', questionCards: 'native', readsImages: false, steps: [], message: 'ok' }, null)
   const openAiText = (text) => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: text }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   const refused = () => new Response(JSON.stringify({ error: { message: "Function tools with reasoning_effort are not supported for gpt-6.1-sol in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'." } }), { status: 400, headers: { 'content-type': 'application/json' } })

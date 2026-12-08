@@ -270,7 +270,9 @@ test('the AI Provider can be switched between two turns, and the history carries
   const first = anthropic({ name: 'First' })
   const second = providers.addAiProvider({ name: 'Second', type: 'openai', address: 'https://api.openai.com/v1', key: 'sk-2', model: 'gpt-x' })
   tested(second.id)
-  const ai = fakeAi((request) => (request.url.includes('anthropic') ? anthropicReply({ text: 'Hello from the first.' }) : openAiReply('Hello from the second.')))
+  // #380 (ADR-0075): the OpenAI type talks to the Responses API.
+  const responsesReply = (text) => new Response(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', output_index: 0, delta: text })}\n\nevent: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 5, output_tokens: 2 } } })}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  const ai = fakeAi((request) => (request.url.includes('anthropic') ? anthropicReply({ text: 'Hello from the first.' }) : responsesReply('Hello from the second.')))
   const { session } = sessionWith(ai, { provider: first })
   await session.start()
   const result = await session.setProvider(second.id)
@@ -282,8 +284,9 @@ test('the AI Provider can be switched between two turns, and the history carries
   const snap = session.snapshot()
   assert.ok(snap.thread.some((t) => t.who === 'sys' && /Switched to Second/.test(t.text)))
   // The second AI Provider was given the earlier turns.
-  const sent = ai.calls.at(-1).body.messages.map((m) => m.role)
-  assert.deepEqual(sent.filter((r) => r !== 'system'), ['user', 'assistant', 'user'])
+  assert.ok(ai.calls.at(-1).url.endsWith('/responses'))
+  const sent = ai.calls.at(-1).body.input.map((m) => m.role ?? m.type)
+  assert.deepEqual(sent, ['user', 'assistant', 'user'])
 })
 
 test('a model that doesn\'t use tools drafts in text blocks (the text fallback)', async () => {

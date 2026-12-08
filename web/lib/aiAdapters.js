@@ -42,13 +42,11 @@ export function wireFormat(type) {
 }
 
 /**
- * #379 (docs/adr/0075): the format one request goes in: 'anthropic', 'responses' (OpenAI's Responses API) or 'openai' (Chat Completions).
- * The OpenAI type uses the Responses API unless `chatCompletions` says this model's address doesn't offer it. Requests that carry tools stay on
- * Chat Completions until #380.
+ * #379, #380 (docs/adr/0075): the format one request goes in: 'anthropic', 'responses' (OpenAI's Responses API) or 'openai' (Chat Completions). The OpenAI type uses the Responses API, tools and all, unless `chatCompletions` says this model's address doesn't offer it.
  */
-export function requestFormat(provider, { tools = [] } = {}, { chatCompletions = false } = {}) {
+export function requestFormat(provider, _params = {}, { chatCompletions = false } = {}) {
   if (provider.type === 'anthropic') return 'anthropic'
-  return provider.type === 'openai' && !chatCompletions && !tools.length ? 'responses' : 'openai'
+  return provider.type === 'openai' && !chatCompletions ? 'responses' : 'openai'
 }
 
 function set(body, key, value) {

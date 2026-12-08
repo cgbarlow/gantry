@@ -221,9 +221,9 @@ test('#346: an AI Provider saved with a Max tokens sends it; one saved without l
   }
 })
 
-test('OpenAI request: Chat Completions with tool_choice auto, streamed usage and tool results as tool messages', () => {
+test('OpenAI request on Chat Completions (its fallback, #379): tool_choice auto, streamed usage and tool results as tool messages', () => {
   const provider = normaliseAiProvider({ type: 'openai', address: 'https://api.openai.com/v1', key: 'sk-1', model: 'gpt-x', temperature: 0.3, maxTokens: 500, advanced: { topP: 0.9, topK: 40, minP: 0.1, stop: ['END'] } })
-  const req = buildChatRequest(provider, { system: 'Be brief.', messages: HISTORY, tools: [TOOL] })
+  const req = buildChatRequest(provider, { system: 'Be brief.', messages: HISTORY, tools: [TOOL] }, 'openai')
   assert.equal(req.url, 'https://api.openai.com/v1/chat/completions')
   assert.deepEqual(req.headers, { 'Content-Type': 'application/json', Authorization: 'Bearer sk-1' })
   assert.equal(req.body.stream, true)
@@ -536,4 +536,51 @@ test('#379: a complete (non-streamed) Responses answer gives the same events', (
   const body = { status: 'completed', output: [{ type: 'reasoning', summary: [] }, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi there' }] }], usage: { input_tokens: 2, output_tokens: 3, input_tokens_details: { cached_tokens: 1 } } }
   const events = eventsFromCompleteResponse(gpt(), body, 'responses')
   assert.deepEqual(events, [{ type: 'text', text: 'Hi there' }, { type: 'usage', inputTokens: 2, outputTokens: 3, cacheReadTokens: 1, cacheWriteTokens: 0 }, { type: 'done', stopReason: 'stop' }])
+})
+
+// ---------- #380: tool calls over the Responses API ----------
+
+test('#380: an OpenAI-type request that carries tools goes to the Responses API with function tools in its shape and the reasoning effort kept', () => {
+  const tools = [{ name: 'ask_architect', description: 'Ask', parameters: { type: 'object', properties: {} } }]
+  const messages = [
+    { role: 'user', text: 'Go.' },
+    { role: 'assistant', text: 'Drafting.', toolCalls: [{ id: 'call_1', name: 'draft_field', input: { field: 'a.b', value: 'x' } }, { id: 'call_2', name: 'draft_field', input: { field: 'a.c', value: 'y' } }] },
+    { role: 'tool', toolCallId: 'call_1', content: 'Drafted.' },
+    { role: 'tool', toolCallId: 'call_2', content: 'Drafted too.' },
+  ]
+  const req = buildChatRequest(gpt({ advanced: { reasoningEffort: 'high' } }), { system: 'S', messages, tools })
+  assert.match(req.url, /\/responses$/)
+  assert.deepEqual(req.body.tools, [{ type: 'function', name: 'ask_architect', description: 'Ask', parameters: { type: 'object', properties: {} } }])
+  assert.equal(req.body.tool_choice, 'auto')
+  assert.deepEqual(req.body.reasoning, { effort: 'high' })
+  assert.deepEqual(req.body.input.slice(1), [
+    { role: 'assistant', content: 'Drafting.' },
+    { type: 'function_call', call_id: 'call_1', name: 'draft_field', arguments: '{"field":"a.b","value":"x"}' },
+    { type: 'function_call', call_id: 'call_2', name: 'draft_field', arguments: '{"field":"a.c","value":"y"}' },
+    { type: 'function_call_output', call_id: 'call_1', output: 'Drafted.' },
+    { type: 'function_call_output', call_id: 'call_2', output: 'Drafted too.' },
+  ])
+})
+
+test('#380: the Responses stream gives text, then each function call started and complete, and usage, however it is split', () => {
+  for (const size of [Infinity, 1, 7]) {
+    const events = parse('openai', fixture('openai-responses-tool-call.sse'), size, 'responses')
+    assert.deepEqual(events.map((e) => e.type), ['text', 'tool-start', 'tool-call', 'tool-start', 'tool-call', 'usage', 'done'], `chunk ${size}`)
+    const [card, draft] = events.filter((e) => e.type === 'tool-call')
+    assert.deepEqual(card, { type: 'tool-call', id: 'call_card', name: 'ask_architect', input: CARD_INPUT })
+    assert.deepEqual(draft.input, { field: 'details.summary', value: 'Move to managed hosting.' })
+    assert.deepEqual(events.find((e) => e.type === 'usage'), { type: 'usage', inputTokens: 900, outputTokens: 150, cacheReadTokens: 800, cacheWriteTokens: 0 })
+    assert.equal(events.at(-1).stopReason, 'tool_calls')
+  }
+})
+
+test('#380: a function call the output limit stopped part-way is passed on unfinished, for the AI client to answer as cut off', () => {
+  const stream = fixture('openai-responses-tool-call.sse')
+  const second = stream.indexOf('event: response.function_call_arguments.delta', stream.indexOf('event: response.function_call_arguments.delta') + 1)
+  const cut = stream.slice(0, second) + 'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":9,"output_tokens":4096}}}\n\n'
+  const events = parse('openai', cut, Infinity, 'responses')
+  const call = events.find((e) => e.type === 'tool-call')
+  assert.equal(call.input, null)
+  assert.match(call.invalid, /not valid JSON/)
+  assert.equal(events.at(-1).stopReason, 'length')
 })
