@@ -2,7 +2,22 @@
 
 **Gantry turns the evidence you gather into the documents a gated process asks for. You bring good inputs; the AI interview drafts from them, asks you about the gaps and contradictions, and holds the work to the process's standards; you decide what is saved.**
 
-**Jump to:** [Install](#installation) · [Try it](#try-it) · [User Guide](docs/user-guide/index.md) · [Operator Guide](docs/operator-guide.md) (run it for a team) · [Executive Summary](docs/exec-summary.md) (the short version)
+## Quick start
+
+You need [Node.js 24 or later](https://nodejs.org/en/download) and [Git](https://git-scm.com/downloads).
+
+```bash
+git clone https://github.com/cgbarlow/gantry.git
+cd gantry
+npm install
+npx gantry serve
+```
+
+Open http://localhost:3000. The **Examples** workspace has finished instances to look around. To have the AI interview draft your own, add an AI Provider under **Global Settings → AI Providers**, then use **+ New Workspace**. [Try it](#try-it) walks through those steps, and [Installation](#installation) covers each platform, putting `gantry` on your PATH, optional extras and a fix for corporate proxies.
+
+**More:** [User Guide](docs/user-guide/index.md) · [Operator Guide](docs/operator-guide.md) (run it for a team or in a container) · [Executive Summary](docs/exec-summary.md) (the short version)
+
+## What Gantry does
 
 Most people use Gantry through its web UI and its **AI interview**. Your job is to gather high-quality inputs (a client brief, requirements, meeting notes, an earlier design, a web page, the code itself) and give them to Gantry as **Source documents**. The AI interview reads them, drafts each Stage's Fields, cites the document every fact came from, and asks you about whatever is missing or doesn't agree. It holds the draft to the process's quality bar: what each Gate requires, how much to write in each Field, a source for every figure, and a Key decision only where there is a real trade-off.
 
