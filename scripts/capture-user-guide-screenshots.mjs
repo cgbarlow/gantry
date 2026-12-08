@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from '../lib/server.js'
 import { launchBrowser } from '../tests/helpers/launchBrowser.js'
 
-const VIEWPORT = { width: 1280, height: 800 }
+// A laptop-sized window, the one the User Guide and README describe (1440 pixels wide).
+const VIEWPORT = { width: 1440, height: 900 }
 const IMAGES_DIR = 'web/user-guide-images'
 
 async function main() {
@@ -62,72 +63,95 @@ async function main() {
       console.log(`captured ${out}`)
     }
 
-    // 1) Workspaces landing page
-    await page.goto(`${base}/`, { waitUntil: 'networkidle' })
-    await page.waitForSelector('.dashboard-topbar', { timeout: 10_000 })
-    // Wait for the master-detail or empty state.
-    await page.waitForSelector('.master-detail, .dashboard-empty, .instance-card', { timeout: 10_000 }).catch(() => {})
-    await page.waitForTimeout(500)
-    await shot('workspaces-landing.png', page)
-
-    // 2) New Workspace wizard – definition pick step (with changelog)
-    await page.goto(`${base}/new-workspace`, { waitUntil: 'networkidle' })
-    await page.waitForSelector('h2:has-text("New Workspace")', { timeout: 10_000 })
-    // Pick the seeded workspace
-    const picker = page.locator('#workspace-picker .definition-card')
-    await picker.first().waitFor({ state: 'visible', timeout: 10_000 })
-    await picker.first().click()
-    await page.getByRole('button', { name: 'Continue' }).click()
-    await page.waitForSelector('#instance-name', { timeout: 10_000 })
-    // Ensure definition cards and version selector are visible, then wait a bit for changelog fetch.
-    await page.waitForSelector('#definition-picker .definition-card', { timeout: 10_000 })
-    await page.waitForTimeout(800)
-    await shot('new-workspace-definition-step.png', page)
-
-    // 3) Module editor – view-mode toolbar + Navigation dropdown
-    await page.goto(`${base}/instance/examples`, { waitUntil: 'networkidle' })
-    await page.waitForSelector('.module', { timeout: 10_000 })
-    await page.waitForSelector('.toolbar', { timeout: 10_000 })
-    await page.waitForSelector('.stage-navigation', { timeout: 10_000 }).catch(() => {})
-    await page.waitForTimeout(600)
-    await shot('module-editor-toolbar.png', page)
-
-    // 4) Work Item Detail card (header + Reviews/Sign-off sections)
-    await page.goto(`${base}/instance/examples`, { waitUntil: 'networkidle' })
-    await page.waitForSelector('.module', { timeout: 10_000 })
-    await page.waitForSelector('#work-item-detail-card, .synced-fields-panel', { timeout: 10_000 })
-    await page.waitForTimeout(500)
-    const card = page.locator('#work-item-detail-card').first()
-    if (await card.count() > 0) {
-      await card.waitFor({ state: 'visible', timeout: 10_000 })
-      await shot('work-item-detail-card.png', card)
-    } else {
-      const fallback = page.locator('.synced-fields-panel').first()
-      await fallback.waitFor({ state: 'visible', timeout: 10_000 })
-      await shot('work-item-detail-card.png', fallback)
+    // Each capture runs on its own: one that no longer matches the page is reported and skipped, and the rest are still captured.
+    const failed = []
+    async function step(name, fn) {
+      try { await fn() } catch (err) { failed.push(name); console.error(`skipped ${name}: ${err.message.split('\n')[0]}`) }
     }
 
+    // 1) Workspaces landing page
+    await step('Workspaces landing page', async () => {
+      await page.goto(`${base}/`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('.dashboard-topbar', { timeout: 10_000 })
+      // Wait for the master-detail or empty state.
+      await page.waitForSelector('.master-detail, .dashboard-empty, .instance-card', { timeout: 10_000 }).catch(() => {})
+      await page.waitForTimeout(500)
+      await shot('workspaces-landing.png', page)
+    })
+
+    // 2) New Workspace wizard – definition pick step (with changelog)
+    await step('New Workspace wizard – definition pick step', async () => {
+      await page.goto(`${base}/new-workspace`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('h2:has-text("New Workspace")', { timeout: 10_000 })
+      // Pick the seeded workspace
+      const picker = page.locator('#workspace-picker .definition-card')
+      await picker.first().waitFor({ state: 'visible', timeout: 10_000 })
+      await picker.first().click()
+      await page.getByRole('button', { name: 'Continue' }).click()
+      await page.waitForSelector('#instance-name', { timeout: 10_000 })
+      // Ensure definition cards and version selector are visible, then wait a bit for changelog fetch.
+      await page.waitForSelector('#definition-picker .definition-card', { timeout: 10_000 })
+      await page.waitForTimeout(800)
+      await shot('new-workspace-definition-step.png', page)
+    })
+
+    // 3) Module editor – view-mode toolbar + Navigation dropdown
+    await step('Module editor – view-mode toolbar + Navigation dropdown', async () => {
+      await page.goto(`${base}/instance/examples`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('.module', { timeout: 10_000 })
+      await page.waitForSelector('.toolbar', { timeout: 10_000 })
+      await page.waitForSelector('.stage-navigation', { timeout: 10_000 }).catch(() => {})
+      await page.waitForTimeout(600)
+      await shot('module-editor-toolbar.png', page)
+    })
+
+    // 4) Work Item Detail card (header + Reviews/Sign-off sections)
+    await step('Work Item Detail card', async () => {
+      await page.goto(`${base}/instance/examples`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('.module', { timeout: 10_000 })
+      await page.waitForSelector('#work-item-detail-card, .synced-fields-panel', { timeout: 10_000 })
+      await page.waitForTimeout(500)
+      const card = page.locator('#work-item-detail-card').first()
+      if (await card.count() > 0) {
+        await card.waitFor({ state: 'visible', timeout: 10_000 })
+        await shot('work-item-detail-card.png', card)
+      } else {
+        const fallback = page.locator('.synced-fields-panel').first()
+        await fallback.waitFor({ state: 'visible', timeout: 10_000 })
+        await shot('work-item-detail-card.png', fallback)
+      }
+    })
+
     // 5) Render dialog
-    await page.goto(`${base}/instance/examples`, { waitUntil: 'networkidle' })
-    await page.waitForSelector('.module', { timeout: 10_000 })
-    await page.waitForSelector('.toolbar', { timeout: 10_000 })
-    const renderBtn = page.locator('.toolbar').getByRole('button', { name: 'Render', exact: true })
-    await renderBtn.waitFor({ state: 'visible', timeout: 10_000 })
-    await renderBtn.click()
-    const renderModal = page.locator('.modal', { hasText: 'Render' })
-    await renderModal.waitFor({ state: 'visible', timeout: 10_000 })
-    await page.waitForTimeout(400)
-    await shot('render-dialog.png', page)
+    await step('Render dialog', async () => {
+      await page.goto(`${base}/instance/examples`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('.module', { timeout: 10_000 })
+      await page.waitForSelector('.toolbar', { timeout: 10_000 })
+      const renderBtn = page.locator('.toolbar').getByRole('button', { name: 'Render', exact: true })
+      await renderBtn.waitFor({ state: 'visible', timeout: 10_000 })
+      await renderBtn.click()
+      const renderModal = page.locator('.modal', { hasText: 'Render' })
+      await renderModal.waitFor({ state: 'visible', timeout: 10_000 })
+      await page.waitForTimeout(400)
+      await shot('render-dialog.png', page)
+    })
 
-    // 6) Definition Editor (experimental)
-    await page.goto(`${base}/definitions`, { waitUntil: 'networkidle' })
-    await page.waitForSelector('.defn-viewer', { timeout: 10_000 })
-    await page.waitForSelector('.defn-viewer-rail', { timeout: 10_000 })
-    await page.waitForSelector('.defn-viewer-detail', { timeout: 10_000 })
-    await page.waitForTimeout(800)
-    await shot('definition-editor.png', page)
+    // 6) Definitions page, Outline view, on the published Solution Design
+    await step('Definitions page', async () => {
+      await page.goto(`${base}/definitions`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('.defn-viewer', { timeout: 10_000 })
+      await page.waitForSelector('.defn-library-group', { timeout: 10_000 })
+      await page.getByRole('button', { name: 'Outline', exact: true }).click()
+      await page.waitForTimeout(800)
+      await shot('definition-editor.png', page)
+    })
 
-    console.log('All screenshots captured.')
+    if (failed.length) {
+      console.error(`Not captured: ${failed.join(', ')}`)
+      process.exitCode = 1
+    } else {
+      console.log('All screenshots captured.')
+    }
   } catch (err) {
     console.error('capture-user-guide-screenshots failed:', err)
     process.exitCode = 1
