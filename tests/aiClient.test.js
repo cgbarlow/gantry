@@ -746,3 +746,67 @@ test('a text fallback after a refused tool check says what the AI Provider answe
   assert.equal(result.questionCards, 'text')
   assert.match(result.steps.find((s) => s.id === 'cards').detail, /refused the tool-call check \(this model does not support tools\)/)
 })
+
+// #378: some models (Azure AI Foundry's gpt-6.1-sol, on Chat Completions) refuse function tools together with a reasoning effort, and
+// say to set it to 'none'. Gantry sends such a request again with reasoning effort 'none' and the same tools, and remembers the model.
+const REASONING_WITH_TOOLS_REFUSAL = "Function tools with reasoning_effort are not supported for gpt-6.1-sol in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'."
+function noReasoningWithToolsAi() {
+  return fakeAi((req) => {
+    if (req.method === 'GET') return jsonRes(200, { data: [{ id: 'gpt-6.1-sol' }] })
+    if (req.body.tools && req.body.reasoning_effort && req.body.reasoning_effort !== 'none') {
+      return jsonRes(400, { error: { message: REASONING_WITH_TOOLS_REFUSAL, type: 'invalid_request_error', param: 'reasoning_effort', code: null } })
+    }
+    if (req.body.tools) return sse(openAiToolStream(validCard))
+    return sse(openAiTextStream(req.body.messages.some((m) => Array.isArray(m.content)) ? 'Red' : 'Hello'))
+  })
+}
+const foundry = (over = {}) => openai({ name: 'AzFoundry', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol', advanced: { reasoningEffort: 'high' }, ...over })
+
+test('#378: Test connection on a model that refuses tools with a reasoning effort finds native question cards, and says reasoning is off for tool calls', async () => {
+  map.delete(client.REASONING_REFUSALS_KEY)
+  const p = foundry()
+  const ai = noReasoningWithToolsAi()
+  const result = await client.testConnection(providers.getAiProvider(p.id), { fetchImpl: ai.fetchImpl })
+  assert.equal(result.status, 'passed')
+  assert.equal(result.questionCards, 'native')
+  assert.match(result.steps.find((s) => s.id === 'cards').detail, /reasoning effort is switched off for tool calls/i)
+  const probes = ai.calls.filter((c) => c.body?.tools)
+  assert.deepEqual(probes.map((c) => c.body.reasoning_effort), ['high', 'none'], 'refused once, then sent with none and the same tools')
+  map.delete(client.REASONING_REFUSALS_KEY)
+})
+
+test('#378: an interview turn on a model tested native, that refuses tools with a reasoning effort, goes again with none and is remembered after a reload', async () => {
+  map.delete(client.REASONING_REFUSALS_KEY)
+  const page = await import(`../web/lib/aiClient.js?reasoning=${Date.now()}`)
+  const p = foundry({ name: 'Tested native' })
+  providers.setAiProviderTest(p.id, { status: 'passed', questionCards: 'native', readsImages: true, steps: [] })
+  const ai = noReasoningWithToolsAi()
+  const heard = []
+  const result = await page.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: ai.fetchImpl, onEvent: (e) => heard.push(e.type) })
+  assert.equal(result.kind, 'cards')
+  assert.deepEqual(ai.calls.map((c) => c.body.reasoning_effort), ['high', 'none'])
+  assert.ok(ai.calls[1].body.tools.length, 'the same tools go again')
+  assert.ok(heard.includes('reasoning-retry'), 'the caller hears why the call went again')
+  const stored = map.get(client.REASONING_REFUSALS_KEY)
+  assert.deepEqual(JSON.parse(stored), [{ type: 'openai', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol' }])
+  assert.ok(!stored.includes('sk-1'), 'never the key')
+
+  // After a reload, a call with tools goes out with none first time; a call without tools keeps the architect's effort.
+  const reloaded = await import(`../web/lib/aiClient.js?reasoning-reload=${Date.now()}`)
+  const after = noReasoningWithToolsAi()
+  await reloaded.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'again' }] }, { fetchImpl: after.fetchImpl })
+  assert.deepEqual(after.calls.map((c) => c.body.reasoning_effort), ['none'])
+  for await (const e of reloaded.streamChat(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'no tools' }], tools: [] }, { fetchImpl: after.fetchImpl })) void e
+  assert.equal(after.calls[1].body.reasoning_effort, 'high')
+  assert.equal(providers.getAiProvider(p.id).advanced.reasoningEffort, 'high', "the architect's setting is not changed")
+  map.delete(client.REASONING_REFUSALS_KEY)
+})
+
+test('#378: any other 400 from a model with a reasoning effort is not retried', async () => {
+  map.delete(client.REASONING_REFUSALS_KEY)
+  const p = foundry({ name: 'Other 400' })
+  const ai = fakeAi(() => jsonRes(400, { error: { message: 'Invalid value for messages[0].content' } }))
+  await assert.rejects(() => client.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: ai.fetchImpl }), (e) => e.status === 400)
+  assert.equal(ai.calls.length, 1)
+  assert.equal(map.get(client.REASONING_REFUSALS_KEY), undefined)
+})

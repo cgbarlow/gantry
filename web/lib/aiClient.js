@@ -35,58 +35,83 @@ import { ASK_TOOL, ASK_TOOL_NAME, TEXT_FALLBACK_INSTRUCTIONS, interpretTurn, sta
 // leaves the memory of this page only. The caller hears `{ type: 'sampling-retry', without }` through `options.onEvent` as the
 // call goes again, so the Interview page can say so.
 export const SAMPLING_REFUSALS_KEY = 'gantry:ai-refuses-sampling'
-const REFUSES_SAMPLING = new Set()
+// #378: some models refuse function tools together with a reasoning effort (Azure AI Foundry's gpt-6.1-sol on Chat Completions: "Function
+// tools with reasoning_effort are not supported … set reasoning_effort to 'none'"). Such a request goes again with reasoning effort 'none'
+// and the same tools, once, and the model is remembered the same way, so later calls that carry tools send 'none' from the start. Calls
+// with no tools keep the architect's effort. The caller hears `{ type: 'reasoning-retry', without: 'reasoning effort' }`.
+export const REASONING_REFUSALS_KEY = 'gantry:ai-refuses-reasoning-with-tools'
 const SAMPLING_REFUSAL = /temperature|top_p|top_k|sampling/i
-const samplingKey = (provider) => [provider.type, provider.address, provider.model].join('\u0000')
+const REASONING_REFUSAL = /reasoning[_ ]?effort/i
+const modelKey = (provider) => [provider.type, provider.address, provider.model].join('\u0000')
 const setValue = (v) => v !== null && v !== undefined
 const hasSampling = (provider) => [provider.temperature, provider.advanced?.topP, provider.advanced?.topK].some(setValue)
 const withoutSampling = (provider) => ({ ...provider, temperature: null, advanced: { ...provider.advanced, topP: null, topK: null } })
+const effort = (provider) => provider.advanced?.reasoningEffort
+const hasReasoningWithTools = (provider, params) => Boolean(params.tools?.length && effort(provider) && effort(provider) !== 'none')
+const withoutReasoning = (provider) => ({ ...provider, advanced: { ...provider.advanced, reasoningEffort: 'none' } })
 /** The settings left out, as the architect's settings name them: "temperature", "temperature and top_p". */
 function samplingNames(provider) {
   const names = [setValue(provider.temperature) && 'temperature', setValue(provider.advanced?.topP) && 'top_p', setValue(provider.advanced?.topK) && 'top_k'].filter(Boolean)
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? 'sampling'
 }
 
-function storedRefusals() {
+/**
+ * The settings a model may refuse, each retried without once and then remembered per model: `applies` says whether this request
+ * carries the setting, `refused` whether a 400's message is that refusal, `strip` the AI Provider without it, `event` what the caller hears.
+ */
+const REFUSABLE = [
+  { key: SAMPLING_REFUSALS_KEY, memory: new Set(), applies: (provider) => hasSampling(provider), refused: (message) => SAMPLING_REFUSAL.test(message), strip: withoutSampling, event: (provider) => ({ type: 'sampling-retry', without: samplingNames(provider) }) },
+  { key: REASONING_REFUSALS_KEY, memory: new Set(), applies: hasReasoningWithTools, refused: (message) => REASONING_REFUSAL.test(message) && /tool/i.test(message), strip: withoutReasoning, event: () => ({ type: 'reasoning-retry', without: 'reasoning effort' }) },
+]
+
+function storedRefusals(key) {
   try {
-    const list = JSON.parse((typeof localStorage === 'undefined' ? null : localStorage.getItem(SAMPLING_REFUSALS_KEY)) ?? '[]')
+    const list = JSON.parse((typeof localStorage === 'undefined' ? null : localStorage.getItem(key)) ?? '[]')
     return Array.isArray(list) ? list.filter((r) => r && typeof r === 'object') : []
   } catch {
     return [] // blocked or unreadable storage: this page's memory still applies
   }
 }
 
-function refusesSampling(provider) {
-  if (REFUSES_SAMPLING.has(samplingKey(provider))) return true
-  return storedRefusals().some((r) => samplingKey(r) === samplingKey(provider))
+function remembered(refusal, provider) {
+  if (refusal.memory.has(modelKey(provider))) return true
+  return storedRefusals(refusal.key).some((r) => modelKey(r) === modelKey(provider))
 }
 
-function rememberRefusal(provider) {
-  REFUSES_SAMPLING.add(samplingKey(provider))
-  const list = storedRefusals()
-  if (list.some((r) => samplingKey(r) === samplingKey(provider))) return
+function remember(refusal, provider) {
+  refusal.memory.add(modelKey(provider))
+  const list = storedRefusals(refusal.key)
+  if (list.some((r) => modelKey(r) === modelKey(provider))) return
   try {
     // Only what names the model: the type, the address and the model. Nothing else of the AI Provider, and never its key.
-    if (typeof localStorage !== 'undefined') localStorage.setItem(SAMPLING_REFUSALS_KEY, JSON.stringify([...list, { type: provider.type, address: provider.address, model: provider.model }]))
+    if (typeof localStorage !== 'undefined') localStorage.setItem(refusal.key, JSON.stringify([...list, { type: provider.type, address: provider.address, model: provider.model }]))
   } catch {
     // Ignore: storage blocked by the browser must never take the app down (see web/lib/credential.js).
   }
 }
 
-async function callWithoutRefusedSampling(provider, params, options) {
-  const skip = refusesSampling(provider)
-  const first = skip ? withoutSampling(provider) : provider
-  const res = await callAiProvider(first, buildChatRequest(first, params), options)
-  if (res.ok) return res
-  const failure = await failureFromResponse(res, provider)
-  // #329: a request too long for the model is a 400 too, and no sampling setting will fix it: the interview compacts and sends it again.
-  if (skip || isTooLong(failure) || failure.status !== 400 || !SAMPLING_REFUSAL.test(failure.message) || !hasSampling(provider)) throw failure
-  rememberRefusal(provider)
-  options.onEvent?.({ type: 'sampling-retry', without: samplingNames(provider) })
-  const bare = withoutSampling(provider)
-  const again = await callAiProvider(bare, buildChatRequest(bare, params), options)
-  if (!again.ok) throw await failureFromResponse(again, provider)
-  return again
+/** #378: true when this model is known to refuse tools with a reasoning effort, so its tool calls are sent with reasoning effort 'none'. */
+export function reasoningOffForTools(provider) {
+  return Boolean(effort(provider) && effort(provider) !== 'none' && remembered(REFUSABLE[1], provider))
+}
+
+async function callWithoutRefusedSettings(provider, params, options) {
+  // What this model is already known to refuse is left out from the start, and not tried again.
+  const settled = new Set(REFUSABLE.filter((r) => r.applies(provider, params) && remembered(r, provider)))
+  let current = [...settled].reduce((p, r) => r.strip(p), provider)
+  for (;;) {
+    const res = await callAiProvider(current, buildChatRequest(current, params), options)
+    if (res.ok) return res
+    const failure = await failureFromResponse(res, provider)
+    // #329: a request too long for the model is a 400 too, and no setting will fix it: the interview compacts and sends it again.
+    if (isTooLong(failure) || failure.status !== 400) throw failure
+    const refusal = REFUSABLE.find((r) => !settled.has(r) && r.applies(current, params) && r.refused(failure.message))
+    if (!refusal) throw failure
+    settled.add(refusal)
+    remember(refusal, provider)
+    options.onEvent?.(refusal.event(current))
+    current = refusal.strip(current)
+  }
 }
 
 /**
@@ -101,7 +126,7 @@ export const isTooLong = (err) => err instanceof AiProviderError && err.code ===
  * Throws an `AiProviderError` for a call that failed, whose `code` says what to do about it.
  */
 export async function* streamChat(provider, params, options = {}) {
-  const res = await callWithoutRefusedSampling(provider, params, options)
+  const res = await callWithoutRefusedSettings(provider, params, options)
   const type = res.headers?.get?.('content-type') ?? ''
   if (!res.body || (/json/i.test(type) && !/event-stream/i.test(type))) {
     // An endpoint that ignored `stream: true` and sent one JSON answer.
@@ -464,7 +489,7 @@ export async function testConnection(provider, options = {}) {
         label: 'Question cards',
         ok: true,
         detail: native
-          ? 'The model asked a complete, valid question card using a tool call (native).'
+          ? `The model asked a complete, valid question card using a tool call (native).${reasoningOffForTools(provider) ? ' This model refuses tools together with a reasoning effort, so reasoning effort is switched off for tool calls (calls without tools keep it).' : ''}`
           : refusedWith
             ? `The AI Provider refused the tool-call check (${refusedWith}), so Gantry will ask for questions in text (text fallback).`
             : 'The model didn’t answer with a valid tool call, so Gantry will ask for questions in text (text fallback).',

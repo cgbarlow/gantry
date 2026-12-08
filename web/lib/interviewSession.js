@@ -1479,7 +1479,7 @@ export function createInterviewSession(config = {}) {
   // #341: any event of the stream is the first of the answer having arrived: the line moves on from Waiting for the AI, with the change the
   // event itself makes (a draft starting says Drafting, not Writing first), or on its own when the event changes nothing else.
   function onEvent(event) {
-    if (event.type === 'sampling-retry' || event.type === 'retry') return handleEvent(event)
+    if (event.type === 'sampling-retry' || event.type === 'reasoning-retry' || event.type === 'retry') return handleEvent(event)
     const wasWaiting = Boolean(state.waiting)
     state.waiting = null
     state.writing = true
@@ -1492,8 +1492,8 @@ export function createInterviewSession(config = {}) {
   }
 
   function handleEvent(event) {
-    if (event.type === 'sampling-retry') {
-      // #341: the model refused a sampling setting; the call goes again without it, and the line says so while it waits.
+    if (event.type === 'sampling-retry' || event.type === 'reasoning-retry') {
+      // #341: the model refused a sampling setting (#378: or tools with a reasoning effort); the call goes again without it, and the line says so while it waits.
       state.waiting = { since: clock(), without: event.without }
       emit()
       return
