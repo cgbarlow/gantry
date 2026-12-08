@@ -1,5 +1,5 @@
 import { html } from 'htm/preact'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { apiFetch } from '../lib/apiFetch.js'
 import { renderMarkdown } from '../lib/markdown.js'
 
@@ -79,7 +79,8 @@ export function UserGuidePage() {
     }
   }, [guide])
 
-  useEffect(() => {
+  // A layout effect, so Escape works from the moment the lightbox renders, not only once a large screenshot has painted.
+  useLayoutEffect(() => {
     if (!zoomed) return
     function onKey(e) {
       if (e.key === 'Escape') setZoomed(null)
