@@ -17,6 +17,19 @@ build if the version in `package.json` has no entry. See
 Versions are the `package.json` version; each is tagged `v<version>` on its merge
 commit on `main`.
 
+## 0.17.1 — 2026-12-08
+
+The User Guide no longer describes settings Gantry doesn't have, and its screenshots show the app as it is now.
+
+### Fixed
+
+- **The User Guide is corrected** (#384).
+  - **Self-hosted Providers.** It said an administrator could let a workspace use GitHub Enterprise Server or a self-hosted GitLab. `gantry serve` doesn't support a self-hosted GitHub, GitLab or Azure DevOps Server yet, for a workspace or a code repository, and the guide now says so.
+  - **Local workspaces.** Checking the gate works in the browser with no server; only **Render** needs the Gantry server.
+  - **Settings.** The "default ticketing system" and a workspace's ticketing override, which no longer exist, are gone from the guide.
+  - **Screenshots.** The Definitions page, the Workspaces page, the editor toolbar and the Render dialog are retaken from the current app, at a laptop's 1440 pixels.
+- **Escape closes an enlarged screenshot in the User Guide straight away** (#384). Pressed just after opening a large one, it used to do nothing.
+
 ## 0.17.0 — 2026-12-08
 
 OpenAI AI Providers now talk to OpenAI's Responses API, so GPT-6 and later use Gantry's tools natively with the reasoning effort you set.
