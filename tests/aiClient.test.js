@@ -179,11 +179,12 @@ test('in text-fallback mode no tool is sent and the fallback instructions are ad
   providers.setAiProviderTest(p.id, { status: 'passed', questionCards: 'text' })
   const stored = providers.getAiProvider(p.id)
   assert.equal(client.questionCardMode(stored), 'text')
-  const ai = fakeAi(() => sse(openAiTextStream('```gantry-questions\n' + JSON.stringify(validCard) + '\n```')))
+  // #379: with no tools, the OpenAI type's call goes to the Responses API, the system text as its instructions.
+  const ai = fakeAi(() => sse(responsesTextStream('```gantry-questions\n' + JSON.stringify(validCard) + '\n```')))
   const result = await client.runTurn(stored, { system: 'Base rules.', messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: ai.fetchImpl })
   assert.equal(ai.calls[0].body.tools, undefined)
   assert.equal(ai.calls[0].body.tool_choice, undefined)
-  assert.match(ai.calls[0].body.messages[0].content, /^Base rules\.\n\n.*gantry-questions/s)
+  assert.match(ai.calls[0].body.instructions, /^Base rules\.\n\n.*gantry-questions/s)
   assert.equal(result.via, 'text')
   assert.equal(result.cards.length, 1)
 })
@@ -557,16 +558,17 @@ test('Ollama’s /api/show capabilities are the hint', async () => {
 test('images are probed with a picture when nothing is published, and a refusal means "no"', async () => {
   const p = openai()
   const models = { data: [{ id: 'gpt-x' }] }
-  const reads = fakeAi((req) => (req.method === 'GET' ? jsonRes(200, models) : req.body.tools ? sse(openAiToolStream(validCard)) : sse(openAiTextStream('Red'))))
+  // #379: the image probe carries no tools, so the OpenAI type sends it to the Responses API.
+  const reads = fakeAi((req) => (req.method === 'GET' ? jsonRes(200, models) : req.body.tools ? sse(openAiToolStream(validCard)) : sse(responsesTextStream('Red'))))
   const yes = await client.testConnection(providers.getAiProvider(p.id), { fetchImpl: reads.fetchImpl })
   assert.equal(yes.readsImages, true)
   assert.equal(yes.questionCards, 'native')
-  const imageCall = reads.calls.at(-1).body.messages.find((m) => m.role === 'user')
-  assert.equal(imageCall.content[1].image_url.url.startsWith('data:image/png;base64,'), true)
+  const imageCall = reads.calls.at(-1).body.input.find((m) => m.role === 'user')
+  assert.equal(imageCall.content[1].image_url.startsWith('data:image/png;base64,'), true)
 
   const refuses = fakeAi((req) => (req.method === 'GET' ? jsonRes(200, models) : req.body.tools ? sse(openAiToolStream(validCard)) : jsonRes(400, { error: { message: 'images are not supported' } })))
   assert.equal((await client.testConnection(providers.getAiProvider(p.id), { fetchImpl: refuses.fetchImpl })).readsImages, false)
-  const blind = fakeAi((req) => (req.method === 'GET' ? jsonRes(200, models) : req.body.tools ? sse(openAiToolStream(validCard)) : sse(openAiTextStream('I cannot see an image'))))
+  const blind = fakeAi((req) => (req.method === 'GET' ? jsonRes(200, models) : req.body.tools ? sse(openAiToolStream(validCard)) : sse(responsesTextStream('I cannot see an image'))))
   assert.equal((await client.testConnection(providers.getAiProvider(p.id), { fetchImpl: blind.fetchImpl })).readsImages, false)
 })
 
@@ -756,6 +758,7 @@ function noReasoningWithToolsAi() {
       return jsonRes(400, { error: { message: REASONING_WITH_TOOLS_REFUSAL, type: 'invalid_request_error', param: 'reasoning_effort', code: null } })
     }
     if (req.body.tools) return sse(openAiToolStream(validCard))
+    if (req.url.endsWith('/responses')) return sse(responsesTextStream(req.body.input.some((m) => Array.isArray(m.content)) ? 'Red' : 'Hello'))
     return sse(openAiTextStream(req.body.messages.some((m) => Array.isArray(m.content)) ? 'Red' : 'Hello'))
   })
 }
@@ -796,7 +799,7 @@ test('#378: an interview turn on a model tested native, that refuses tools with 
   await reloaded.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'again' }] }, { fetchImpl: after.fetchImpl })
   assert.deepEqual(after.calls.map((c) => c.body.reasoning_effort), ['none'])
   for await (const e of reloaded.streamChat(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'no tools' }], tools: [] }, { fetchImpl: after.fetchImpl })) void e
-  assert.equal(after.calls[1].body.reasoning_effort, 'high')
+  assert.deepEqual(after.calls[1].body.reasoning, { effort: 'high' }, 'on the Responses API (#379), where a call without tools goes')
   assert.equal(providers.getAiProvider(p.id).advanced.reasoningEffort, 'high', "the architect's setting is not changed")
   map.delete(client.REASONING_REFUSALS_KEY)
 })
@@ -823,4 +826,72 @@ test('#378: a model that refuses reasoning effort none as well is not remembered
   const refusing = fakeAi(() => jsonRes(400, { type: 'error', error: { type: 'invalid_request_error', message: 'reasoning_effort is not supported with tools' } }))
   await assert.rejects(() => page.runTurn(providers.getAiProvider(a.id), { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: refusing.fetchImpl }))
   assert.equal(refusing.calls.length, 1)
+})
+
+// ---------- #379 (ADR-0075): the OpenAI type talks to the Responses API ----------
+
+function responsesTextStream(text, usage = { input_tokens: 10, output_tokens: 5, input_tokens_details: { cached_tokens: 4 } }) {
+  const ev = (obj) => `event: ${obj.type}\ndata: ${JSON.stringify(obj)}\n\n`
+  return ev({ type: 'response.created', response: { status: 'in_progress' } }) + ev({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: text }) + ev({ type: 'response.completed', response: { status: 'completed', usage } })
+}
+// An OpenAI-type AI Provider that answers on both APIs, or (`responses: false`) only on Chat Completions, as an older compatible address would.
+function bothApisAi({ responses = true } = {}) {
+  return fakeAi((req) => {
+    if (req.method === 'GET') return jsonRes(200, { data: [{ id: 'gpt-6' }] })
+    if (req.url.endsWith('/responses')) return responses ? sse(responsesTextStream(req.body.input.some((i) => Array.isArray(i.content)) ? 'Red' : 'Hello')) : jsonRes(404, { error: { message: 'Resource not found' } })
+    if (req.body.tools) return sse(openAiToolStream(validCard))
+    return sse(openAiTextStream('Hello'))
+  })
+}
+const gpt6 = (over = {}) => openai({ name: 'GPT-6', model: 'gpt-6', ...over })
+
+test('#379: an OpenAI-type call with no tools goes to the Responses API and its stream comes back as text and usage', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const p = gpt6({ advanced: { reasoningEffort: 'medium' } })
+  const ai = bothApisAi()
+  const events = []
+  for await (const e of client.streamChat(providers.getAiProvider(p.id), { system: 'S', messages: [{ role: 'user', text: 'hi' }] }, { fetchImpl: ai.fetchImpl })) events.push(e)
+  assert.equal(ai.calls[0].url, 'https://api.openai.com/v1/responses')
+  assert.deepEqual(ai.calls[0].body.reasoning, { effort: 'medium' })
+  assert.equal(events.filter((e) => e.type === 'text').map((e) => e.text).join(''), 'Hello')
+  assert.deepEqual(events.find((e) => e.type === 'usage'), { type: 'usage', inputTokens: 10, outputTokens: 5, cacheReadTokens: 4, cacheWriteTokens: 0 })
+})
+
+test('#379: Test connection on an OpenAI-type AI Provider checks images over the Responses API', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const p = gpt6({ name: 'GPT-6 test' })
+  const ai = bothApisAi()
+  const result = await client.testConnection(providers.getAiProvider(p.id), { fetchImpl: ai.fetchImpl })
+  assert.equal(result.status, 'passed')
+  assert.equal(result.readsImages, true)
+  const imageProbe = ai.calls.find((c) => c.method === 'POST' && !c.body.tools)
+  assert.equal(imageProbe.url, 'https://api.openai.com/v1/responses')
+})
+
+test('#379: an address without the Responses API falls back to Chat Completions, remembered for the model once that answers, after a reload too', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const page = await import(`../web/lib/aiClient.js?fallback=${Date.now()}`)
+  const p = gpt6({ name: 'Old address', address: 'https://llm.example.com/v1' })
+  const ai = bothApisAi({ responses: false })
+  const result = await page.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'hi' }], askCards: false }, { fetchImpl: ai.fetchImpl })
+  assert.equal(result.text, 'Hello')
+  assert.deepEqual(ai.calls.map((c) => c.url.split('/').at(-1)), ['responses', 'completions'])
+  const stored = map.get(client.CHAT_COMPLETIONS_ONLY_KEY)
+  assert.deepEqual(JSON.parse(stored), [{ type: 'openai', address: 'https://llm.example.com/v1', model: 'gpt-6' }])
+  assert.ok(!stored.includes('sk-1'), 'never the key')
+
+  const reloaded = await import(`../web/lib/aiClient.js?fallback-reload=${Date.now()}`)
+  const after = bothApisAi({ responses: false })
+  await reloaded.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'again' }], askCards: false }, { fetchImpl: after.fetchImpl })
+  assert.deepEqual(after.calls.map((c) => c.url.split('/').at(-1)), ['completions'], 'straight to Chat Completions')
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+})
+
+test('#379: a 404 that Chat Completions gives too (no such model) is reported, and not remembered as a missing Responses API', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const p = gpt6({ name: 'No model', model: 'gpt-nope' })
+  const ai = fakeAi(() => jsonRes(404, { error: { message: 'The model gpt-nope does not exist' } }))
+  await assert.rejects(() => client.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'hi' }], askCards: false }, { fetchImpl: ai.fetchImpl }), (e) => e.code === 'model-not-found')
+  assert.equal(ai.calls.length, 2)
+  assert.equal(map.get(client.CHAT_COMPLETIONS_ONLY_KEY), undefined)
 })

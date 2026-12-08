@@ -21,7 +21,7 @@ import {
   ollamaShowRequest,
   setAiProviderTest,
 } from './aiProviders.js'
-import { buildChatRequest, createParser, createSseReader, eventsFromCompleteResponse, wireFormat } from './aiAdapters.js'
+import { buildChatRequest, createParser, createSseReader, eventsFromCompleteResponse, requestFormat, wireFormat } from './aiAdapters.js'
 import { ASK_TOOL, ASK_TOOL_NAME, TEXT_FALLBACK_INSTRUCTIONS, interpretTurn, startsQuestionBlock, stripQuestionBlock, validateCards } from './aiCards.js'
 
 // ---------- streaming one call ----------
@@ -58,6 +58,11 @@ const SAMPLING = { key: SAMPLING_REFUSALS_KEY, memory: new Set(), applies: hasSa
 const REASONING_WITH_TOOLS = { key: REASONING_REFUSALS_KEY, memory: new Set(), applies: hasReasoningWithTools, refused: (message) => REASONING_REFUSAL.test(message) && /tool/i.test(message), strip: withoutReasoning, event: () => ({ type: 'reasoning-retry', without: 'reasoning effort' }) }
 const REFUSABLE = [SAMPLING, REASONING_WITH_TOOLS]
 
+// #379 (docs/adr/0075): the OpenAI type talks to the Responses API. An address that doesn't offer it (404, 405 or 501 on `/responses`) gets the same request on Chat Completions, and the model is remembered the same way, once Chat Completions has answered: a 404 there too is the model's, not the API's.
+export const CHAT_COMPLETIONS_ONLY_KEY = 'gantry:ai-no-responses-api'
+const NO_RESPONSES_API = { key: CHAT_COMPLETIONS_ONLY_KEY, memory: new Set() }
+const NO_RESPONSES_STATUS = [404, 405, 501]
+
 function storedRefusals(key) {
   try {
     const list = JSON.parse((typeof localStorage === 'undefined' ? null : localStorage.getItem(key)) ?? '[]')
@@ -89,19 +94,26 @@ export function reasoningOffForTools(provider) {
   return hasReasoning(provider) && remembered(REASONING_WITH_TOOLS, provider)
 }
 
+/** One call, as `{ res, format }`: the answer, and the wire format it is in (see `requestFormat` in web/lib/aiAdapters.js). */
 async function callWithoutRefusedSettings(provider, params, options) {
   // What this model is already known to refuse is left out from the start, and not tried again.
   const settled = new Set(REFUSABLE.filter((r) => r.applies(provider, params) && remembered(r, provider)))
   const learned = []
   let current = [...settled].reduce((p, r) => r.strip(p), provider)
+  let format = requestFormat(provider, params, { chatCompletions: remembered(NO_RESPONSES_API, provider) })
   for (;;) {
-    const res = await callAiProvider(current, buildChatRequest(current, params), options)
+    const res = await callAiProvider(current, buildChatRequest(current, params, format), options)
     if (res.ok) {
       // A refusal is remembered only once the request without that setting has been answered, so a model that refuses the fix as well is not marked for good.
       for (const refusal of learned) remember(refusal, provider)
-      return res
+      return { res, format }
     }
     const failure = await failureFromResponse(res, provider)
+    if (format === 'responses' && NO_RESPONSES_STATUS.includes(failure.status)) {
+      format = 'openai'
+      learned.push(NO_RESPONSES_API)
+      continue
+    }
     // #329: a request too long for the model is a 400 too, and no setting will fix it: the interview compacts and sends it again.
     if (isTooLong(failure) || failure.status !== 400) throw failure
     const refusal = REFUSABLE.find((r) => !settled.has(r) && r.applies(current, params) && r.refused(failure.message))
@@ -125,15 +137,15 @@ export const isTooLong = (err) => err instanceof AiProviderError && err.code ===
  * Throws an `AiProviderError` for a call that failed, whose `code` says what to do about it.
  */
 export async function* streamChat(provider, params, options = {}) {
-  const res = await callWithoutRefusedSettings(provider, params, options)
+  const { res, format } = await callWithoutRefusedSettings(provider, params, options)
   const type = res.headers?.get?.('content-type') ?? ''
   if (!res.body || (/json/i.test(type) && !/event-stream/i.test(type))) {
     // An endpoint that ignored `stream: true` and sent one JSON answer.
     const body = await res.json().catch(() => null)
-    yield* eventsFromCompleteResponse(provider, body)
+    yield* eventsFromCompleteResponse(provider, body, format)
     return
   }
-  const parser = createParser(provider)
+  const parser = createParser(provider, format)
   const sse = createSseReader()
   const decoder = new TextDecoder()
   const reader = res.body.getReader()

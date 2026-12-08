@@ -9,9 +9,9 @@ import { normaliseAiProvider } from '../web/lib/aiProviders.js'
 // (one byte at a time, and 7 bytes at a time) to prove the reader doesn't depend on where a network read ends.
 const fixture = (name) => readFileSync(new URL(`./fixtures/ai-streams/${name}`, import.meta.url), 'utf8')
 
-function parse(providerType, stream, chunkSize = Infinity) {
+function parse(providerType, stream, chunkSize = Infinity, format) {
   const provider = normaliseAiProvider({ type: providerType, name: 'P' })
-  const parser = createParser(provider)
+  const parser = createParser(provider, format)
   const sse = createSseReader()
   const events = []
   const bytes = Buffer.from(stream, 'utf8')
@@ -272,15 +272,9 @@ test('Ollama, LM Studio and custom endpoints use the OpenAI-compatible adapter a
   assert.equal(local.headers.Authorization, undefined, 'a local model needs no key')
 })
 
-test('the Responses API is never used: the OpenAI type always posts to chat/completions', () => {
-  const req = buildChatRequest(normaliseAiProvider({ type: 'openai', address: 'https://api.openai.com/v1', key: 'k', model: 'gpt-6' }), { messages: [{ role: 'user', text: 'x' }] })
-  assert.match(req.url, /\/chat\/completions$/)
-  assert.ok(!('input' in req.body))
-})
-
-test('an OpenAI reasoning model is not sent a temperature', () => {
+test('an OpenAI reasoning model is not sent a temperature on Chat Completions', () => {
   const provider = normaliseAiProvider({ type: 'openai', address: 'https://api.openai.com/v1', key: 'k', model: 'o', temperature: 0.3, advanced: { reasoningEffort: 'medium' } })
-  const req = buildChatRequest(provider, { messages: [{ role: 'user', text: 'x' }] })
+  const req = buildChatRequest(provider, { messages: [{ role: 'user', text: 'x' }] }, 'openai')
   assert.equal(req.body.temperature, undefined)
   assert.equal(req.body.reasoning_effort, 'medium')
 })
@@ -373,10 +367,14 @@ test('#328 OpenRouter to an Anthropic model: the last message carries the moving
     normaliseAiProvider({ type: 'openai', address: 'https://api.openai.com/v1', key: 'k', model: 'gpt-x' }),
     normaliseAiProvider({ type: 'ollama', address: 'http://localhost:11434', model: 'llama' }),
   ]) {
-    const plain = buildChatRequest(provider, { system: SYSTEM, cachePrefix: STABLE, messages })
+    const plain = buildChatRequest(provider, { system: SYSTEM, cachePrefix: STABLE, messages }, 'openai')
     assert.ok(!JSON.stringify(plain.body).includes('cache_control'), provider.type)
     assert.equal(plain.body.messages.at(-1).content, 'export const A = 1', provider.type)
   }
+  // #379: nor on the Responses API, where the tool result is the last input item.
+  const responses = buildChatRequest(normaliseAiProvider({ type: 'openai', address: 'https://api.openai.com/v1', key: 'k', model: 'gpt-x' }), { system: SYSTEM, cachePrefix: STABLE, messages })
+  assert.ok(!JSON.stringify(responses.body).includes('cache_control'))
+  assert.deepEqual(responses.body.input.at(-1), { type: 'function_call_output', call_id: 'r1', output: 'export const A = 1' })
 })
 
 // Anthropic walks back at most 20 positions from a cache point to find an earlier entry. A reply that makes many tool calls at once adds a
@@ -437,10 +435,14 @@ test('#328 OpenRouter to an Anthropic model: the same bridge after many tool cal
 test('#294 OpenAI-style requests are left as they are: the order of the prompt is what lets the AI Provider cache it', () => {
   for (const type of ['openai', 'ollama', 'lmstudio', 'custom']) {
     const provider = normaliseAiProvider({ type, address: 'http://localhost:1234', key: 'k', model: 'm' })
-    const req = buildChatRequest(provider, { system: SYSTEM, cachePrefix: STABLE, messages: [{ role: 'user', text: 'x' }] })
+    const req = buildChatRequest(provider, { system: SYSTEM, cachePrefix: STABLE, messages: [{ role: 'user', text: 'x' }] }, 'openai')
     assert.deepEqual(req.body.messages[0], { role: 'system', content: SYSTEM }, type)
     assert.ok(!JSON.stringify(req.body).includes('cache_control'), type)
   }
+  // #379: on the Responses API the whole system text, unsplit, is the instructions, which lead every request.
+  const responses = buildChatRequest(normaliseAiProvider({ type: 'openai', address: 'http://localhost:1234', key: 'k', model: 'm' }), { system: SYSTEM, cachePrefix: STABLE, messages: [{ role: 'user', text: 'x' }] })
+  assert.equal(responses.body.instructions, SYSTEM)
+  assert.ok(!JSON.stringify(responses.body).includes('cache_control'))
 })
 
 test('#294 OpenRouter: a cache point for the Anthropic models it routes to, nothing for the others', () => {
@@ -455,4 +457,83 @@ test('#294 a complete (non-streamed) Anthropic answer counts all the input, cach
   const provider = normaliseAiProvider({ type: 'anthropic', address: 'https://api.anthropic.com', key: 'k', model: 'm' })
   const events = eventsFromCompleteResponse(provider, { content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn', usage: { input_tokens: 7, cache_read_input_tokens: 90, cache_creation_input_tokens: 3, output_tokens: 4 } })
   assert.deepEqual(events.find((e) => e.type === 'usage'), { type: 'usage', inputTokens: 100, outputTokens: 4, cacheReadTokens: 90, cacheWriteTokens: 3 })
+})
+
+// ---------- #379 (ADR-0075): the OpenAI type talks to the Responses API ----------
+
+const gpt = (over = {}) => normaliseAiProvider({ type: 'openai', address: 'https://example.openai.azure.com/openai/v1/', key: 'k', model: 'gpt-6', ...over })
+
+test('#379: an OpenAI-type request goes to the Responses API, the system text as instructions and the conversation as input', () => {
+  const messages = [
+    { role: 'user', text: 'Here is the brief.', images: [{ mediaType: 'image/png', data: 'AAAA' }], documents: [{ mediaType: 'application/pdf', filename: 'brief.pdf', data: 'BBBB' }] },
+    { role: 'assistant', text: 'Thanks.' },
+    { role: 'user', text: 'Go on.' },
+  ]
+  const req = buildChatRequest(gpt({ maxTokens: 4000 }), { system: 'Be brief.', messages })
+  assert.equal(req.url, 'https://example.openai.azure.com/openai/v1/responses')
+  assert.equal(req.headers.Authorization, 'Bearer k')
+  assert.equal(req.body.model, 'gpt-6')
+  assert.equal(req.body.instructions, 'Be brief.')
+  assert.equal(req.body.stream, true)
+  assert.equal(req.body.store, false, 'nothing is kept by the AI Provider between calls')
+  assert.equal(req.body.max_output_tokens, 4000)
+  assert.deepEqual(req.body.input, [
+    {
+      role: 'user',
+      content: [
+        { type: 'input_text', text: 'Here is the brief.' },
+        { type: 'input_image', image_url: 'data:image/png;base64,AAAA' },
+        { type: 'input_file', filename: 'brief.pdf', file_data: 'data:application/pdf;base64,BBBB' },
+      ],
+    },
+    { role: 'assistant', content: 'Thanks.' },
+    { role: 'user', content: 'Go on.' },
+  ])
+  for (const chatOnly of ['messages', 'stream_options', 'max_completion_tokens', 'reasoning_effort']) assert.ok(!(chatOnly in req.body), chatOnly)
+})
+
+test('#379: on the Responses API a reasoning effort is sent as reasoning.effort, with no temperature; without one the temperature goes', () => {
+  const reasoning = buildChatRequest(gpt({ temperature: 0.3, advanced: { reasoningEffort: 'high', topP: 0.9 } }), { messages: [{ role: 'user', text: 'x' }] })
+  assert.deepEqual(reasoning.body.reasoning, { effort: 'high' })
+  assert.equal(reasoning.body.temperature, undefined)
+  assert.equal(reasoning.body.top_p, 0.9)
+  const plain = buildChatRequest(gpt({ temperature: 0.3 }), { messages: [{ role: 'user', text: 'x' }] })
+  assert.equal(plain.body.temperature, 0.3)
+  assert.equal(plain.body.reasoning, undefined)
+})
+
+test('#379: Chat Completions is still used for an OpenAI-type request asked for in that format, and for every other OpenAI-style type', () => {
+  const chat = buildChatRequest(gpt(), { messages: [{ role: 'user', text: 'x' }] }, 'openai')
+  assert.equal(chat.url, 'https://example.openai.azure.com/openai/v1/chat/completions')
+  assert.ok(Array.isArray(chat.body.messages))
+  for (const type of ['openrouter', 'ollama', 'lmstudio', 'custom']) {
+    const req = buildChatRequest(normaliseAiProvider({ type, address: 'https://llm.example.com/v1', model: 'm' }), { messages: [{ role: 'user', text: 'x' }] })
+    assert.match(req.url, /\/chat\/completions$/, type)
+  }
+})
+
+test('#379: the Responses stream gives the same internal events, with usage and cached tokens, however it is split', () => {
+  for (const size of [Infinity, 1, 7]) {
+    const events = parse('openai', fixture('openai-responses-text.sse'), size, 'responses')
+    assert.deepEqual(events.map((e) => e.type), ['text', 'text', 'usage', 'done'], `chunk ${size}`)
+    assert.equal(events.filter((e) => e.type === 'text').map((e) => e.text).join(''), 'Hello, architect.')
+    assert.deepEqual(events.find((e) => e.type === 'usage'), { type: 'usage', inputTokens: 120, outputTokens: 20, cacheReadTokens: 64, cacheWriteTokens: 0 })
+    assert.equal(events.at(-1).stopReason, 'stop')
+  }
+})
+
+test('#379: a Responses answer stopped by the output limit ends as cut off, and an error in the stream is thrown', () => {
+  const incomplete = `event: response.output_text.delta\ndata: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Half"}\n\nevent: response.incomplete\ndata: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":5,"output_tokens":9}}}\n\n`
+  const events = parse('openai', incomplete, Infinity, 'responses')
+  assert.equal(events.at(-1).stopReason, 'length')
+  const failed = `event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed","error":{"code":"rate_limit_exceeded","message":"Slow down"}}}\n\n`
+  assert.throws(() => parse('openai', failed, Infinity, 'responses'), (e) => e.code === 'rate-limited')
+  const error = `event: error\ndata: {"type":"error","code":"server_error","message":"Something broke"}\n\n`
+  assert.throws(() => parse('openai', error, Infinity, 'responses'), (e) => /Something broke/.test(e.message))
+})
+
+test('#379: a complete (non-streamed) Responses answer gives the same events', () => {
+  const body = { status: 'completed', output: [{ type: 'reasoning', summary: [] }, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi there' }] }], usage: { input_tokens: 2, output_tokens: 3, input_tokens_details: { cached_tokens: 1 } } }
+  const events = eventsFromCompleteResponse(gpt(), body, 'responses')
+  assert.deepEqual(events, [{ type: 'text', text: 'Hi there' }, { type: 'usage', inputTokens: 2, outputTokens: 3, cacheReadTokens: 1, cacheWriteTokens: 0 }, { type: 'done', stopReason: 'stop' }])
 })
