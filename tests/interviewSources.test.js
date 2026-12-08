@@ -129,7 +129,7 @@ test('the originals to attach are loaded once, as base64, and a missing file is 
   assert.equal(attachmentNote({ images: [], documents: [] }), '')
 })
 
-test('a PDF is a document block on Anthropic and a file part on the OpenAI format, and OpenRouter sets its engine', () => {
+test('a PDF is a document block on Anthropic, a file part on Chat Completions and an input_file on the Responses API, and OpenRouter sets its engine', () => {
   const message = { role: 'user', text: 'Read this', images: [{ mediaType: 'image/png', data: 'AAA' }], documents: [{ filename: 'scan.pdf', mediaType: 'application/pdf', data: 'BBB' }] }
   const anthropic = buildChatRequest(prov('anthropic', { address: 'https://api.anthropic.com' }), { messages: [message] })
   assert.deepEqual(
@@ -138,13 +138,18 @@ test('a PDF is a document block on Anthropic and a file part on the OpenAI forma
   )
   assert.deepEqual(anthropic.body.messages[0].content[1].source, { type: 'base64', media_type: 'application/pdf', data: 'BBB' })
 
-  const openai = buildChatRequest(prov('openai', { address: 'https://api.openai.com/v1' }), { messages: [message] })
+  const openai = buildChatRequest(prov('custom', { address: 'https://llm.example.com/v1' }), { messages: [message] })
   assert.deepEqual(
     openai.body.messages[0].content.map((b) => b.type),
     ['text', 'image_url', 'file']
   )
   assert.deepEqual(openai.body.messages[0].content[2].file, { filename: 'scan.pdf', file_data: 'data:application/pdf;base64,BBB' })
   assert.equal(openai.body.plugins, undefined)
+
+  // #379: the OpenAI type's Responses API takes the PDF as an input_file part.
+  const responses = buildChatRequest(prov('openai', { address: 'https://api.openai.com/v1' }), { messages: [message] })
+  assert.deepEqual(responses.body.input[0].content.map((b) => b.type), ['input_text', 'input_image', 'input_file'])
+  assert.deepEqual(responses.body.input[0].content[2], { type: 'input_file', filename: 'scan.pdf', file_data: 'data:application/pdf;base64,BBB' })
 
   const router = buildChatRequest(sees('openrouter', { address: 'https://openrouter.ai/api/v1' }), { messages: [message] })
   assert.deepEqual(router.body.plugins, [{ id: 'file-parser', pdf: { engine: 'native' } }])
