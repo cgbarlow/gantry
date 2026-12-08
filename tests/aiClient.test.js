@@ -974,3 +974,75 @@ test('#380: an OpenAI-type address without the Responses API sends tool calls to
   map.delete(client.REASONING_REFUSALS_KEY)
   map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
 })
+
+// ---------- #379/#380 review ----------
+
+test('#380: a model remembered by #378 as refusing tools with a reasoning effort keeps its reasoning on the Responses API', async () => {
+  map.set(client.REASONING_REFUSALS_KEY, JSON.stringify([{ type: 'openai', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol' }]))
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const page = await import(`../web/lib/aiClient.js?upgraded=${Date.now()}`)
+  const p = openai({ name: 'Upgraded from 0.16.7', address: 'https://example.openai.azure.com/openai/v1', model: 'gpt-6.1-sol', advanced: { reasoningEffort: 'high' } })
+  const ai = foundryResponsesAi()
+  const result = await page.testConnection(providers.getAiProvider(p.id), { fetchImpl: ai.fetchImpl })
+  assert.equal(result.questionCards, 'native')
+  assert.deepEqual(ai.calls.find((c) => c.body?.tools).body.reasoning, { effort: 'high' })
+  assert.doesNotMatch(result.steps.find((s) => s.id === 'cards').detail, /reasoning effort is switched off/)
+  map.delete(client.REASONING_REFUSALS_KEY)
+})
+
+test('#380: function tools on the Responses API are not strict, as on Chat Completions', async () => {
+  const { buildChatRequest } = await import('../web/lib/aiAdapters.js')
+  const req = buildChatRequest(providers.getAiProvider(openai({ name: 'Strict' }).id), { messages: [{ role: 'user', text: 'x' }], tools: [{ name: 't', description: 'd', parameters: { type: 'object', properties: { a: { type: 'string' } } } }] })
+  assert.equal(req.body.tools[0].strict, false)
+})
+
+test('#380: two function calls in one turn over the Responses API both go back as function_call_output items', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const p = openai({ name: 'Two calls', model: 'gpt-6' })
+  providers.setAiProviderTest(p.id, { status: 'passed', questionCards: 'native', readsImages: true, steps: [] })
+  const draftTool = { name: 'draft_field', description: 'Draft.', parameters: { type: 'object', properties: {} } }
+  const ai = fakeAi((_req, n) => sse(n === 0 ? fixture('openai-responses-tool-call.sse') : responsesTextStream('Done.')))
+  const first = await client.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'go' }], tools: [draftTool], knownSources: ['src-1'] }, { fetchImpl: ai.fetchImpl })
+  assert.equal(first.kind, 'cards')
+  assert.deepEqual(first.assistantMessage.toolCalls.map((c) => c.id), ['call_card', 'call_draft'])
+  const results = [{ role: 'tool', toolCallId: 'call_card', content: 'Cost' }, { role: 'tool', toolCallId: 'call_draft', content: 'Drafted.' }]
+  await client.runTurn(providers.getAiProvider(p.id), { messages: [...first.messages, first.assistantMessage, ...results], tools: [draftTool] }, { fetchImpl: ai.fetchImpl })
+  const outputs = ai.calls[1].body.input.filter((i) => i.type === 'function_call_output')
+  assert.deepEqual(outputs, [{ type: 'function_call_output', call_id: 'call_card', output: 'Cost' }, { type: 'function_call_output', call_id: 'call_draft', output: 'Drafted.' }])
+})
+
+test('#380: an invalid question card over the Responses API goes back once, as on Chat Completions', async () => {
+  const p = openai({ name: 'Invalid card', model: 'gpt-6' })
+  providers.setAiProviderTest(p.id, { status: 'passed', questionCards: 'native', readsImages: true, steps: [] })
+  const ai = fakeAi((_req, n) => sse(responsesToolStream(n === 0 ? oneOptionCard : validCard)))
+  const result = await client.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'go' }] }, { fetchImpl: ai.fetchImpl })
+  assert.equal(result.kind, 'cards')
+  assert.equal(result.retried, true)
+  const errorBack = ai.calls[1].body.input.find((i) => i.type === 'function_call_output')
+  assert.equal(errorBack.call_id, 'call_r1')
+})
+
+test('#380: a model\'s refusal over the Responses API shows as its words, not an empty reply', async () => {
+  const { createParser, eventsFromCompleteResponse } = await import('../web/lib/aiAdapters.js')
+  const parser = createParser(providers.getAiProvider(openai({ name: 'Refuses' }).id), 'responses')
+  const events = [...parser.feed({ data: JSON.stringify({ type: 'response.refusal.delta', output_index: 0, content_index: 0, delta: 'I can’t help with that.' }) }), ...parser.finish()]
+  assert.equal(events.find((e) => e.type === 'text').text, 'I can’t help with that.')
+  const complete = eventsFromCompleteResponse({ type: 'openai' }, { output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'No.' }] }] }, 'responses')
+  assert.equal(complete[0].text, 'No.')
+})
+
+test('#379: an address that refuses the Responses API with a 400 saying so falls back to Chat Completions; another 400 does not', async () => {
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+  const page = await import(`../web/lib/aiClient.js?fallback-400=${Date.now()}`)
+  const p = openai({ name: 'Foundry no Responses', address: 'https://nr.openai.azure.com/openai/v1', model: 'gpt-x' })
+  const unsupported = fakeAi((req) => (req.url.endsWith('/responses') ? jsonRes(400, { error: { code: 'OperationNotSupported', message: 'The responses operation does not work with the specified model, gpt-x.' } }) : sse(openAiTextStream('Hello'))))
+  const r = await page.runTurn(providers.getAiProvider(p.id), { messages: [{ role: 'user', text: 'hi' }], askCards: false }, { fetchImpl: unsupported.fetchImpl })
+  assert.equal(r.text, 'Hello')
+  assert.deepEqual(unsupported.calls.map((c) => c.url.split('/').at(-1)), ['responses', 'completions'])
+  map.delete(client.CHAT_COMPLETIONS_ONLY_KEY)
+
+  const q = openai({ name: 'Bad input', model: 'gpt-6' })
+  const bad = fakeAi(() => jsonRes(400, { error: { message: "Invalid value for 'input[0].content'." } }))
+  await assert.rejects(() => page.runTurn(providers.getAiProvider(q.id), { messages: [{ role: 'user', text: 'hi' }], askCards: false }, { fetchImpl: bad.fetchImpl }))
+  assert.equal(bad.calls.length, 1)
+})

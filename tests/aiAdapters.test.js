@@ -550,7 +550,7 @@ test('#380: an OpenAI-type request that carries tools goes to the Responses API 
   ]
   const req = buildChatRequest(gpt({ advanced: { reasoningEffort: 'high' } }), { system: 'S', messages, tools })
   assert.match(req.url, /\/responses$/)
-  assert.deepEqual(req.body.tools, [{ type: 'function', name: 'ask_architect', description: 'Ask', parameters: { type: 'object', properties: {} } }])
+  assert.deepEqual(req.body.tools, [{ type: 'function', name: 'ask_architect', description: 'Ask', parameters: { type: 'object', properties: {} }, strict: false }])
   assert.equal(req.body.tool_choice, 'auto')
   assert.deepEqual(req.body.reasoning, { effort: 'high' })
   assert.deepEqual(req.body.input.slice(1), [

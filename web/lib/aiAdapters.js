@@ -332,7 +332,8 @@ function buildResponsesRequest(provider, { system, messages, tools, maxTokens })
   set(body, 'instructions', system)
   set(body, 'max_output_tokens', maxTokens ?? provider.maxTokens)
   if (tools.length) {
-    body.tools = tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters }))
+    // `strict: false`: the Responses API holds a function's arguments to its schema strictly unless told not to, and Gantry's schemas have optional properties, as on Chat Completions.
+    body.tools = tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false }))
     body.tool_choice = 'auto'
   }
   // OpenAI's reasoning models only accept their default temperature. Frequency and presence penalties and stop sequences are not part of the Responses API.
@@ -601,6 +602,8 @@ export function createResponsesParser(provider) {
       const out = []
       switch (obj.type) {
         case 'response.output_text.delta':
+        case 'response.refusal.delta':
+          // A refusal is the model's own words, shown as its reply rather than an empty one.
           if (obj.delta) out.push({ type: 'text', text: obj.delta })
           break
         case 'response.output_item.added':
@@ -668,7 +671,10 @@ export function eventsFromCompleteResponse(provider, body, format = requestForma
     let called = false
     for (const item of body?.output ?? []) {
       if (item.type === 'message') {
-        for (const part of item.content ?? []) if (part.type === 'output_text' && part.text) out.push({ type: 'text', text: part.text })
+        for (const part of item.content ?? []) {
+          const text = part.type === 'output_text' ? part.text : part.type === 'refusal' ? part.refusal : ''
+          if (text) out.push({ type: 'text', text })
+        }
       } else if (item.type === 'function_call') {
         called = true
         const { id, json } = responsesCall(item)
