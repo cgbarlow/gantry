@@ -100,7 +100,7 @@ async function callWithoutRefusedSettings(provider, params, options) {
   const settled = new Set(REFUSABLE.filter((r) => r.applies(provider, params) && remembered(r, provider)))
   const learned = []
   let current = [...settled].reduce((p, r) => r.strip(p), provider)
-  let format = requestFormat(provider, params, { chatCompletions: remembered(NO_RESPONSES_API, provider) })
+  let format = requestFormat(provider, { chatCompletions: remembered(NO_RESPONSES_API, provider) })
   for (;;) {
     const res = await callAiProvider(current, buildChatRequest(current, params, format), options)
     if (res.ok) {
@@ -110,7 +110,7 @@ async function callWithoutRefusedSettings(provider, params, options) {
     }
     const failure = await failureFromResponse(res, provider)
     if (format === 'responses' && NO_RESPONSES_STATUS.includes(failure.status)) {
-      format = 'openai'
+      format = 'chat-completions'
       learned.push(NO_RESPONSES_API)
       continue
     }

@@ -42,11 +42,11 @@ export function wireFormat(type) {
 }
 
 /**
- * #379, #380 (docs/adr/0075): the format one request goes in: 'anthropic', 'responses' (OpenAI's Responses API) or 'openai' (Chat Completions). The OpenAI type uses the Responses API, tools and all, unless `chatCompletions` says this model's address doesn't offer it.
+ * #379, #380 (docs/adr/0075): the format a request goes in: 'anthropic', 'responses' (OpenAI's Responses API) or 'chat-completions'. The OpenAI type uses the Responses API, tools and all, unless `chatCompletions` says this model's address doesn't offer it.
  */
-export function requestFormat(provider, _params = {}, { chatCompletions = false } = {}) {
+export function requestFormat(provider, { chatCompletions = false } = {}) {
   if (provider.type === 'anthropic') return 'anthropic'
-  return provider.type === 'openai' && !chatCompletions ? 'responses' : 'openai'
+  return provider.type === 'openai' && !chatCompletions ? 'responses' : 'chat-completions'
 }
 
 function set(body, key, value) {
@@ -221,7 +221,7 @@ const cachesViaOpenRouter = (provider) => provider.type === 'openrouter' && /^an
  * previous call's moving point was when this call has added too many blocks for Anthropic to find it.
  * Returns `{ url, method, headers, body }`.
  */
-export function buildChatRequest(provider, params = {}, format = requestFormat(provider, params)) {
+export function buildChatRequest(provider, params = {}, format = requestFormat(provider)) {
   const { system = '', cachePrefix = '', messages = [], tools = [], maxTokens } = params
   if (format === 'responses') return buildResponsesRequest(provider, { system, messages, tools, maxTokens })
   const key = provider.key?.trim()
@@ -563,24 +563,27 @@ export function createOpenAiParser(provider) {
   }
 }
 
-/**
- * #379: parser for the Responses API stream, with the same interface as `createAnthropicParser`. Text comes as `response.output_text.delta`,
- * a function call as an output item whose arguments stream in, and the usage and how it ended with `response.completed` (or `.incomplete`).
- */
+/** #379: the usage and stop reason of a Responses answer (`response`), as the other formats give them: a reply the output limit stopped is 'length' (#344). */
+function responsesEnding(response, called) {
+  const u = response?.usage ?? {}
+  const reason = response?.incomplete_details?.reason
+  return {
+    usage: { inputTokens: u.input_tokens ?? 0, outputTokens: u.output_tokens ?? 0, cacheReadTokens: u.input_tokens_details?.cached_tokens ?? 0, cacheWriteTokens: 0 },
+    stopReason: reason === 'max_output_tokens' ? 'length' : reason ?? (called ? 'tool_calls' : 'stop'),
+  }
+}
+
+/** #379: a Responses `function_call` item's call id and arguments as JSON text. */
+const responsesCall = (item, args = item.arguments) => ({ id: item.call_id || item.id, json: typeof args === 'string' ? args : JSON.stringify(args ?? {}) })
+
+/** #379: parser for the Responses API stream, with the same interface as `createAnthropicParser`. Text comes as `response.output_text.delta`, a function call as an output item whose arguments stream in, and the usage and how it ended with `response.completed` (or `.incomplete`). */
 export function createResponsesParser(provider) {
   const calls = new Map() // output index -> { id, name, args }
-  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  let usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
   let stopReason = null
   let called = false
   let finished = false
-  const ended = (response) => {
-    const u = response?.usage ?? {}
-    usage.inputTokens = u.input_tokens ?? usage.inputTokens
-    usage.outputTokens = u.output_tokens ?? usage.outputTokens
-    usage.cacheReadTokens = u.input_tokens_details?.cached_tokens ?? usage.cacheReadTokens
-    const reason = response?.incomplete_details?.reason
-    stopReason = reason === 'max_output_tokens' ? 'length' : reason ?? (called ? 'tool_calls' : 'stop')
-  }
+  const ended = (response) => ({ usage, stopReason } = responsesEnding(response, called))
   const fail = (error) => {
     const status = Number(error?.status)
     throw classifyFailure(Number.isInteger(status) ? status : 0, { error: { message: error?.message, code: error?.code, type: error?.type } }, provider)
@@ -602,7 +605,7 @@ export function createResponsesParser(provider) {
           break
         case 'response.output_item.added':
           if (obj.item?.type === 'function_call') {
-            const call = { id: obj.item.call_id || obj.item.id, name: obj.item.name, args: obj.item.arguments ?? '' }
+            const call = { id: responsesCall(obj.item).id, name: obj.item.name, args: obj.item.arguments ?? '' }
             calls.set(obj.output_index, call)
             out.push({ type: 'tool-start', id: call.id, name: call.name })
           }
@@ -648,7 +651,7 @@ export function createResponsesParser(provider) {
   }
 }
 
-export function createParser(provider, format = wireFormat(provider.type)) {
+export function createParser(provider, format = requestFormat(provider)) {
   if (format === 'responses') return createResponsesParser(provider)
   return format === 'anthropic' ? createAnthropicParser(provider) : createOpenAiParser(provider)
 }
@@ -657,9 +660,9 @@ export function createParser(provider, format = wireFormat(provider.type)) {
  * Turns a complete (non-streamed) answer into the same internal events, for an endpoint that ignores
  * `stream: true` and replies with one JSON body.
  */
-export function eventsFromCompleteResponse(provider, body, format = wireFormat(provider.type)) {
+export function eventsFromCompleteResponse(provider, body, format = requestFormat(provider)) {
   const out = []
-  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  let usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
   let stopReason = null
   if (format === 'responses') {
     let called = false
@@ -668,15 +671,11 @@ export function eventsFromCompleteResponse(provider, body, format = wireFormat(p
         for (const part of item.content ?? []) if (part.type === 'output_text' && part.text) out.push({ type: 'text', text: part.text })
       } else if (item.type === 'function_call') {
         called = true
-        const id = item.call_id || item.id
-        out.push({ type: 'tool-start', id, name: item.name }, { type: 'tool-call', id, name: item.name, ...parseToolInput(typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {})) })
+        const { id, json } = responsesCall(item)
+        out.push({ type: 'tool-start', id, name: item.name }, { type: 'tool-call', id, name: item.name, ...parseToolInput(json) })
       }
     }
-    usage.inputTokens = body?.usage?.input_tokens ?? 0
-    usage.outputTokens = body?.usage?.output_tokens ?? 0
-    usage.cacheReadTokens = body?.usage?.input_tokens_details?.cached_tokens ?? 0
-    const reason = body?.incomplete_details?.reason
-    stopReason = reason === 'max_output_tokens' ? 'length' : reason ?? (called ? 'tool_calls' : 'stop')
+    ;({ usage, stopReason } = responsesEnding(body, called))
   } else if (format === 'anthropic') {
     for (const block of body?.content ?? []) {
       if (block.type === 'text' && block.text) out.push({ type: 'text', text: block.text })

@@ -16,8 +16,15 @@ User testing (#376) found that cost was larger than a fallback. On Azure AI Foun
 
 **Only the OpenAI type.** OpenRouter, Ollama, LM Studio and custom endpoints keep Chat Completions, which is what they speak. Anthropic keeps Messages.
 
+## Considered options
+
+- **Keep Chat Completions, with #378's retry.** Smallest change, and it keeps the interview working, but a model that refuses tools with a reasoning effort runs every tool call without the reasoning the architect chose. Kept as the fallback path only.
+- **Never send a reasoning effort with tools.** Simpler still, but it takes reasoning away from every model that handles both, to fix the ones that don't.
+- **The Responses API with `store: true` and `previous_response_id`.** Sends less per request, but keeps the conversation on the AI Provider's side, outside the browser, and ties a session to one AI Provider's stored state, which breaks switching AI Provider mid-session, compaction and resuming. Rejected.
+- **The Responses API, `store: false`, with a fallback (chosen).** Reasoning and tools together for GPT-6 and later, the same history model as the other formats, and no setting for the architect.
+
 ## Consequences
 
-- Three wire formats instead of two, each with its own request builder and stream parser behind one interface in `web/lib/aiAdapters.js`, chosen per request by `requestFormat`.
+- Three wire formats instead of two, each with its own request builder and stream parser behind one interface in `web/lib/aiAdapters.js`, chosen per request by `requestFormat`: `anthropic`, `chat-completions` or `responses`.
 - An architect whose OpenAI-type AI Provider used frequency or presence penalties or stop sequences loses them. They were rarely set and the Responses API has no equivalent.
 - A model tested as text fallback because of #376 moves to native question cards once Test connection is pressed again.
