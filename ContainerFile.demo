@@ -30,7 +30,7 @@
 # is gone on the next restart or redeploy, which is the intended behaviour
 # here: the demo self-cleans back to the examples.
 
-FROM node:24-slim
+FROM node:26-slim
 
 # pandoc renders artefacts to .docx; git stamps render provenance.
 RUN apt-get update \

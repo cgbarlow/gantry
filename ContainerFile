@@ -4,7 +4,7 @@
 # Shared environment: Node 24 LTS + system dependencies (pandoc, git).
 # Both verification and runtime stages inherit from here so the
 # tool versions are identical everywhere.
-FROM node:24-slim AS base
+FROM node:26-slim AS base
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends pandoc git unzip \
